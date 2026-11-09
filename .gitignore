@@ -1,2 +1,6 @@
 __pycache__/
+*.pyc
 *.egg-info/
+output/
+.matplotlib/
+.DS_Store
