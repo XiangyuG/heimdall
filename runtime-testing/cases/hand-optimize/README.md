@@ -43,10 +43,24 @@ optimized checks, for 200 verifier invocations total. Each invocation starts a
 fresh Python process and calls `c2rust_translation/verify_equivalence.py`
 directly on the entry point listed above. The scripts stop if a command fails.
 
-The verifier's standard output and standard error remain visible. The runners
-do not generate timing summaries, result files, or graphs. Apply your own
-external timing or output redirection to the `run.sh` commands as needed;
-compilation is a separate step.
+Each successful invocation writes one elapsed wall-clock duration in seconds
+to standard output, including Python startup, imports, and the verifier call.
+The duration is a single numeric line, so a successful single-variant run
+produces exactly 100 lines; `both` produces 200 lines, with original first.
+The verifier's standard output and standard error go to the runner's standard
+error. If a verifier call fails, the script stops after that call, which may
+still produce a timing line. Compilation is a separate step.
+
+To save timings for each variant while keeping verifier messages in separate
+logs, run:
+
+```bash
+caffeinate -i ./bashreadline/run.sh original > bashreadline-original.txt 2> bashreadline-original.log
+caffeinate -i ./bashreadline/run.sh optimized > bashreadline-optimized.txt 2> bashreadline-optimized.log
+```
+
+An outer `time` command is unnecessary; each runner measures every invocation.
+The runners do not generate timing summaries, result files, or graphs.
 
 ## Files and environment
 

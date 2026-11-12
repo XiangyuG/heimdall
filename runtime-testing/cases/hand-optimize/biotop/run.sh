@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+TIMEFORMAT='%R'
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "$script_dir/../../../.." && pwd)"
@@ -32,7 +33,7 @@ done
 run_variant() {
     local object="$script_dir/biotop.$1.o" iteration
     for ((iteration = 1; iteration <= 100; iteration++)); do
-        "$python" -B "$verifier" "$object" "$object" blk_account_io_done start whobyreq counts
+        { time "$python" -B "$verifier" "$object" "$object" blk_account_io_done start whobyreq counts >&3 2>&3; } 3>&2 2>&1
     done
 }
 
