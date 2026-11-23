@@ -1,0 +1,256 @@
+{
+  "applied": [
+    {
+      "input_lines": [
+        17,
+        27
+      ],
+      "conditional_lines": [
+        20,
+        21,
+        22,
+        23
+      ],
+      "output_lines": [
+        17,
+        31
+      ]
+    },
+    {
+      "input_lines": [
+        30,
+        37
+      ],
+      "conditional_lines": [
+        33
+      ],
+      "output_lines": [
+        34,
+        48
+      ]
+    },
+    {
+      "input_lines": [
+        162,
+        162
+      ],
+      "conditional_lines": [
+        162
+      ],
+      "output_lines": [
+        173,
+        173
+      ]
+    },
+    {
+      "input_lines": [
+        187,
+        188
+      ],
+      "conditional_lines": [
+        187
+      ],
+      "output_lines": [
+        198,
+        198
+      ]
+    }
+  ],
+  "skipped": [
+    {
+      "input_lines": [
+        100,
+        101
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        100,
+        100
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        103,
+        104
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        103,
+        103
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        108,
+        116
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        112,
+        113
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        114,
+        115
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        114,
+        114
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        128,
+        131
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        128,
+        128
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        141,
+        144
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        141,
+        141
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        154,
+        155
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        154,
+        154
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        158,
+        159
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        158,
+        158
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        162,
+        163
+      ],
+      "reason": "control flow retained; a nested expression was rewritten"
+    },
+    {
+      "input_lines": [
+        165,
+        170
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        168,
+        169
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        171,
+        172
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        175,
+        180
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        175,
+        175
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        178,
+        179
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        178,
+        178
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        182,
+        185
+      ],
+      "reason": "contains a volatile or atomic access"
+    }
+  ],
+  "scope": "source rewrites only; no BPF compilation or equivalence verification",
+  "input": "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biolatency/biolatency.original.bpf.c",
+  "output": "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biolatency/biolatency.optimized.bpf.c",
+  "parser_command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-target",
+    "bpfel",
+    "-D__TARGET_ARCH_x86",
+    "-I",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/include",
+    "-I",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools",
+    "-x",
+    "c",
+    "-fsyntax-only",
+    "-Xclang",
+    "-ast-dump=json",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biolatency/biolatency.original.bpf.c"
+  ],
+  "parser_diagnostics": ""
+}

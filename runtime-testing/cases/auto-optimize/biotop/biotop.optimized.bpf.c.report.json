@@ -1,0 +1,95 @@
+{
+  "applied": [
+    {
+      "input_lines": [
+        130,
+        130
+      ],
+      "conditional_lines": [
+        130
+      ],
+      "output_lines": [
+        130,
+        130
+      ]
+    }
+  ],
+  "skipped": [
+    {
+      "input_lines": [
+        78,
+        79
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        78,
+        78
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        114,
+        115
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        114,
+        114
+      ],
+      "reason": "contains a volatile or atomic access"
+    },
+    {
+      "input_lines": [
+        119,
+        120
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        119,
+        119
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    },
+    {
+      "input_lines": [
+        133,
+        136
+      ],
+      "reason": "contains a call; evaluation order is preserved"
+    },
+    {
+      "input_lines": [
+        140,
+        145
+      ],
+      "reason": "pointer or memory guard; access is preserved"
+    }
+  ],
+  "scope": "source rewrites only; no BPF compilation or equivalence verification",
+  "input": "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biotop/biotop.original.bpf.c",
+  "output": "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biotop/biotop.optimized.bpf.c",
+  "parser_command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-target",
+    "bpfel",
+    "-D__TARGET_ARCH_x86",
+    "-I",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/include",
+    "-I",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools",
+    "-x",
+    "c",
+    "-fsyntax-only",
+    "-Xclang",
+    "-ast-dump=json",
+    "/Users/dajohnyu/Documents/heimdall/heimdall/runtime-testing/cases/auto-optimize/biotop/biotop.original.bpf.c"
+  ],
+  "parser_diagnostics": ""
+}
