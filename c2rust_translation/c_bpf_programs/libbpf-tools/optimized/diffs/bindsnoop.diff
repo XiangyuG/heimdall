@@ -1,0 +1,247 @@
+--- ../bindsnoop.bpf.c	2026-11-12 12:24:23.908567872 -0700
++++ bindsnoop.bpf.c	2026-11-28 19:37:38.716064593 -0700
+@@ -1,11 +1,28 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Aggressively optimized bindsnoop. Program/map names and event layout
++// unchanged.
++//
++//  [X1] kprobe + kretprobe on inet_bind / inet6_bind (tid -> socket HASH in
++//       between) are fused into one fexit per family that sees the socket
++//       and the return value together. The entry names remain as no-op
++//       fentry programs.
++//  [L4] the `ports` lookup only happens when filter_by_port is set (the
++//       original looked it up on every bind and then ignored the result).
++//  [L1] fexit: socket->sk, bound_dev_if, sk_protocol, reuse/reuseport and
++//       the IPv6 address are plain loads; inet_sock fields (sport, IPv4
++//       address, freebind/transparent/bind_address_no_port), which lie
++//       outside struct sock, stay probe reads.
++//  [S5] events: PERF_EVENT_ARRAY -> RINGBUF, built in place (zeroed first).
++//       Userspace must use ring_buffer__new().
++// The inet_sock option getters are provided here (this tree's
++// core_fixes.bpf.h lacks them, which is why the original cannot load).
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+ #include <bpf/bpf_tracing.h>
+ #include <bpf/bpf_endian.h>
+ 
+-#include "core_fixes.bpf.h"
+-
+ #define MAX_ENTRIES	10240
+ #define MAX_PORTS	1024
+ 
+@@ -49,128 +66,116 @@
+ 
+ struct {
+ 	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, __u32);
+-	__type(value, struct socket *);
+-} sockets SEC(".maps");
+-
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+ 	__uint(max_entries, MAX_PORTS);
+ 	__type(key, __u16);
+ 	__type(value, __u16);
+ } ports SEC(".maps");
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+-	__uint(key_size, sizeof(__u32));
+-	__uint(value_size, sizeof(__u32));
++	__uint(type, BPF_MAP_TYPE_RINGBUF);
++	__uint(max_entries, 256 * 1024);
+ } events SEC(".maps");
+ 
+-static int probe_entry(struct pt_regs *ctx, struct socket *socket)
+-{
+-	__u64 pid_tgid = bpf_get_current_pid_tgid();
+-	__u32 pid = pid_tgid >> 32;
+-	__u32 tid = (__u32)pid_tgid;
+-
+-	if (target_pid && target_pid != pid)
+-		return 0;
+-
+-	bpf_map_update_elem(&sockets, &tid, &socket, BPF_ANY);
+-	return 0;
+-};
++/* <= 6.5: bitfields in struct inet_sock; >= 6.6: bits of inet_flags */
++struct inet_sock___old {
++	__u8 freebind : 1;
++	__u8 transparent : 1;
++	__u8 bind_address_no_port : 1;
++} __attribute__((preserve_access_index));
++
++struct inet_sock___new {
++	unsigned long inet_flags;
++} __attribute__((preserve_access_index));
++
++enum { INET_FLAGS_FREEBIND___x = 11, INET_FLAGS_TRANSPARENT___x = 15,
++       INET_FLAGS_BIND_ADDRESS_NO_PORT___x = 18 };
++
++static __always_inline __u8 inet_opts(void *inet)
++{
++	struct inet_sock___old *o = inet;
++	union bind_options opts = {};
++
++	if (bpf_core_field_exists(o->freebind)) {
++		opts.fields.freebind = BPF_CORE_READ_BITFIELD_PROBED(o, freebind);
++		opts.fields.transparent = BPF_CORE_READ_BITFIELD_PROBED(o, transparent);
++		opts.fields.bind_address_no_port = BPF_CORE_READ_BITFIELD_PROBED(o, bind_address_no_port);
++	} else {
++		unsigned long f = BPF_CORE_READ((struct inet_sock___new *)inet, inet_flags);
++
++		opts.fields.freebind = (f >> INET_FLAGS_FREEBIND___x) & 1;
++		opts.fields.transparent = (f >> INET_FLAGS_TRANSPARENT___x) & 1;
++		opts.fields.bind_address_no_port = (f >> INET_FLAGS_BIND_ADDRESS_NO_PORT___x) & 1;
++	}
++	return opts.data;
++}
+ 
+-static int probe_exit(struct pt_regs *ctx, short ver)
++static __always_inline int bind_done(struct socket *socket, int ret, short ver)
+ {
+-	__u64 pid_tgid = bpf_get_current_pid_tgid();
+-	__u32 pid = pid_tgid >> 32;
+-	__u32 tid = (__u32)pid_tgid;
+-	struct socket **socketp, *socket;
+-	struct inet_sock *inet_sock;
+-	struct sock *sock;
++	__u32 pid = bpf_get_current_pid_tgid() >> 32;
++	struct inet_sock *inet;
+ 	union bind_options opts;
+-	struct bind_event event = {};
+-	__u16 sport = 0, *port;
+-	int ret;
++	struct bind_event *e;
++	struct sock *sk;
++	__u16 sport;
+ 
+-	socketp = bpf_map_lookup_elem(&sockets, &tid);
+-	if (!socketp)
++	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
++		return 0;
++	if (target_pid && target_pid != pid)
+ 		return 0;
+-
+-	ret = PT_REGS_RC(ctx);
+ 	if (ignore_errors && ret != 0)
+-		goto cleanup;
+-
+-	socket = *socketp;
+-	sock = BPF_CORE_READ(socket, sk);
+-	inet_sock = (struct inet_sock *)sock;
+-
+-	sport = bpf_ntohs(BPF_CORE_READ(inet_sock, inet_sport));
+-	port = bpf_map_lookup_elem(&ports, &sport);
+-	if (filter_by_port && !port)
+-		goto cleanup;
+-
+-	opts.fields.freebind             = get_inet_sock_freebind(inet_sock);
+-	opts.fields.transparent          = get_inet_sock_transparent(inet_sock);
+-	opts.fields.bind_address_no_port = get_inet_sock_bind_address_no_port(inet_sock);
+-	opts.fields.reuseaddress         = BPF_CORE_READ_BITFIELD_PROBED(sock, __sk_common.skc_reuse);
+-	opts.fields.reuseport            = BPF_CORE_READ_BITFIELD_PROBED(sock, __sk_common.skc_reuseport);
+-	event.opts = opts.data;
+-	event.ts_us = bpf_ktime_get_ns() / 1000;
+-	event.pid = pid;
+-	event.port = sport;
+-	event.bound_dev_if = BPF_CORE_READ(sock, __sk_common.skc_bound_dev_if);
+-	event.ret = ret;
+-	event.proto = BPF_CORE_READ_BITFIELD_PROBED(sock, sk_protocol);
+-	bpf_get_current_comm(&event.task, sizeof(event.task));
+-	if (ver == 4) {
+-		event.ver = ver;
+-		bpf_probe_read_kernel(&event.addr, sizeof(event.addr), &inet_sock->inet_saddr);
+-	} else { /* ver == 6 */
+-		event.ver = ver;
+-		bpf_probe_read_kernel(&event.addr, sizeof(event.addr), sock->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32);
+-	}
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, &event, sizeof(event));
+-
+-cleanup:
+-	bpf_map_delete_elem(&sockets, &tid);
++		return 0;
++	sk = socket->sk;
++	inet = (struct inet_sock *)sk;
++	sport = bpf_ntohs(BPF_CORE_READ(inet, inet_sport));
++	if (filter_by_port && !bpf_map_lookup_elem(&ports, &sport))
++		return 0;
++
++	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
++	if (!e)
++		return 0;
++	__builtin_memset(e, 0, sizeof(*e));
++	opts.data = inet_opts(inet);
++	opts.fields.reuseaddress = BPF_CORE_READ_BITFIELD(sk, __sk_common.skc_reuse);
++	opts.fields.reuseport = BPF_CORE_READ_BITFIELD(sk, __sk_common.skc_reuseport);
++	e->opts = opts.data;
++	e->ts_us = bpf_ktime_get_ns() / 1000;
++	e->pid = pid;
++	e->port = sport;
++	e->bound_dev_if = sk->__sk_common.skc_bound_dev_if;
++	e->ret = ret;
++	e->proto = sk->sk_protocol;
++	bpf_get_current_comm(&e->task, sizeof(e->task));
++	e->ver = ver;
++	if (ver == 4)
++		bpf_probe_read_kernel(&e->addr, sizeof(e->addr), &inet->inet_saddr);
++	else
++		__builtin_memcpy(&e->addr, &sk->__sk_common.skc_v6_rcv_saddr, 16);
++	bpf_ringbuf_submit(e, 0);
+ 	return 0;
+ }
+ 
+-SEC("kprobe/inet_bind")
+-int BPF_KPROBE(ipv4_bind_entry, struct socket *socket)
++SEC("fentry/inet_bind")
++int BPF_PROG(ipv4_bind_entry, struct socket *socket)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	return probe_entry(ctx, socket);
++	return 0;	/* work happens in the fexit */
+ }
+ 
+-SEC("kretprobe/inet_bind")
+-int BPF_KRETPROBE(ipv4_bind_exit)
++SEC("fexit/inet_bind")
++int BPF_PROG(ipv4_bind_exit, struct socket *socket, struct sockaddr *uaddr, int addr_len, int ret)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	return probe_exit(ctx, 4);
++	return bind_done(socket, ret, 4);
+ }
+ 
+-SEC("kprobe/inet6_bind")
+-int BPF_KPROBE(ipv6_bind_entry, struct socket *socket)
++SEC("fentry/inet6_bind")
++int BPF_PROG(ipv6_bind_entry, struct socket *socket)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	return probe_entry(ctx, socket);
++	return 0;
+ }
+ 
+-SEC("kretprobe/inet6_bind")
+-int BPF_KRETPROBE(ipv6_bind_exit)
++SEC("fexit/inet6_bind")
++int BPF_PROG(ipv6_bind_exit, struct socket *socket, struct sockaddr *uaddr, int addr_len, int ret)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	return probe_exit(ctx, 6);
++	return bind_done(socket, ret, 6);
+ }
+ 
+-char LICENSE[] SEC("license") = "Dual BSD/GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";

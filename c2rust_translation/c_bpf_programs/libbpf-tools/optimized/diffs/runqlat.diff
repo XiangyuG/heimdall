@@ -1,0 +1,317 @@
+--- ../runqlat.bpf.c	2026-11-12 12:24:24.048566911 -0700
++++ runqlat.bpf.c	2026-11-28 18:15:19.750735817 -0700
+@@ -1,24 +1,40 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020 Wenbo Zhang
++//
++// Aggressively optimized runqlat. Program/map names unchanged.
++//
++//  [S3] start: HASH(pid) -> TASK_STORAGE keyed directly by the BTF task
++//       pointers the tracepoints hand us (p / prev / next). sched_switch
++//       does one storage lookup per task instead of hash update + lookup +
++//       delete. Consuming a stamp = writing 0. Kernel >= 5.11.
++//  [L1] tp_btf: tgid/pid/__state/comm are plain loads, no probe reads.
++//  [C1+S2+S1] default mode (no per-process/thread/pidns key) keys every
++//       sample to the constant -1: those go to a per-CPU sharded .bss
++//       histogram hist_all[cpu] with plain adds instead of a hash lookup +
++//       contended atomic on one shared value. Userspace sums hist_all over
++//       CPUs. (The comm of that aggregate entry, which runqlat never prints,
++//       is not recorded.) Keyed modes still use `hists`.
++//  [L6] keyed miss path: one NOEXIST insert of a value that already
++//       carries the comm and the first sample.
++//  The raw_tp fallbacks keep the CO-RE probe reads (no BTF pointers there).
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+ #include <bpf/bpf_tracing.h>
+-#include "bits.bpf.h"
+-#include "maps.bpf.h"
+ #include "core_fixes.bpf.h"
++#include "opt_common.bpf.h"
+ 
+ #define MAX_ENTRIES	10240
+ #define TASK_RUNNING 	0
+ #define TASK_COMM_LEN	16
+ #define MAX_SLOTS	26
++#define ROW		32
+ 
+ struct hist {
+ 	__u32 slots[MAX_SLOTS];
+ 	char comm[TASK_COMM_LEN];
+ };
+ 
+-
+ const volatile bool filter_cg = false;
+ const volatile bool targ_per_process = false;
+ const volatile bool targ_per_thread = false;
+@@ -33,14 +49,7 @@
+ 	__uint(max_entries, 1);
+ } cgroup_map SEC(".maps");
+ 
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, u32);
+-	__type(value, u64);
+-} start SEC(".maps");
+-
+-static struct hist zero;
++DEFINE_TASK_TS_MAP(start);
+ 
+ struct {
+ 	__uint(type, BPF_MAP_TYPE_HASH);
+@@ -49,85 +58,103 @@
+ 	__type(value, struct hist);
+ } hists SEC(".maps");
+ 
+-static int trace_enqueue(u32 tgid, u32 pid)
++__u32 hist_all[NR_SHARDS][ROW] __attribute__((aligned(64))) = {};
++
++#define KEYED (targ_per_process || targ_per_thread || targ_per_pidns)
++
++static __always_inline void enqueue(struct task_struct *p, u32 tgid, u32 pid)
+ {
+-	u64 ts;
++	u64 *tsp;
+ 
+ 	if (!pid)
+-		return 0;
++		return;
+ 	if (targ_tgid && targ_tgid != tgid)
+-		return 0;
+-
+-	ts = bpf_ktime_get_ns();
+-	bpf_map_update_elem(&start, &pid, &ts, BPF_ANY);
+-	return 0;
++		return;
++	tsp = bpf_task_storage_get(&start, p, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
++	if (tsp)
++		*tsp = bpf_ktime_get_ns();
+ }
+ 
+-static unsigned int pid_namespace(struct task_struct *task)
++static __always_inline unsigned int pid_namespace(struct task_struct *task)
+ {
+-	struct pid *pid;
+-	unsigned int level;
++	struct pid *pid = task->thread_pid;
++	unsigned int level = pid->level;
+ 	struct upid upid;
+-	unsigned int inum;
+ 
+-	/*  get the pid namespace by following task_active_pid_ns(),
+-	 *  pid->numbers[pid->level].ns
+-	 */
+-	pid = BPF_CORE_READ(task, thread_pid);
+-	level = BPF_CORE_READ(pid, level);
+ 	bpf_core_read(&upid, sizeof(upid), &pid->numbers[level]);
+-	inum = BPF_CORE_READ(upid.ns, ns.inum);
+-
+-	return inum;
++	return BPF_CORE_READ(upid.ns, ns.inum);
+ }
+ 
+-static int handle_switch(bool preempt, struct task_struct *prev, struct task_struct *next)
++static __always_inline unsigned int pid_namespace_core(struct task_struct *task)
+ {
+-	struct hist *histp;
+-	u64 *tsp, slot;
+-	u32 pid, hkey;
+-	s64 delta;
+-
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	if (get_task_state(prev) == TASK_RUNNING)
+-		trace_enqueue(BPF_CORE_READ(prev, tgid), BPF_CORE_READ(prev, pid));
++	struct pid *pid = BPF_CORE_READ(task, thread_pid);
++	unsigned int level = BPF_CORE_READ(pid, level);
++	struct upid upid;
+ 
+-	pid = BPF_CORE_READ(next, pid);
++	bpf_core_read(&upid, sizeof(upid), &pid->numbers[level]);
++	return BPF_CORE_READ(upid.ns, ns.inum);
++}
+ 
+-	tsp = bpf_map_lookup_elem(&start, &pid);
+-	if (!tsp)
+-		return 0;
+-	delta = bpf_ktime_get_ns() - *tsp;
+-	if (delta < 0)
+-		goto cleanup;
++static __always_inline void record(struct task_struct *next, u32 pid, s64 delta,
++				   const bool btf)
++{
++	struct hist *histp;
++	u64 slot;
++	u32 hkey;
+ 
+-	if (targ_per_process)
+-		hkey = BPF_CORE_READ(next, tgid);
+-	else if (targ_per_thread)
+-		hkey = pid;
+-	else if (targ_per_pidns)
+-		hkey = pid_namespace(next);
+-	else
+-		hkey = -1;
+-	histp = bpf_map_lookup_or_try_init(&hists, &hkey, &zero);
+-	if (!histp)
+-		goto cleanup;
+-	if (!histp->comm[0])
+-		bpf_probe_read_kernel_str(&histp->comm, sizeof(histp->comm),
+-					next->comm);
+ 	if (targ_ms)
+ 		delta /= 1000000U;
+ 	else
+ 		delta /= 1000U;
+-	slot = log2l(delta);
++	slot = log2_u64(delta);
+ 	if (slot >= MAX_SLOTS)
+ 		slot = MAX_SLOTS - 1;
++
++	if (!KEYED) {
++		u64 cpu = shard_id();
++
++		SHARD_ADD(cpu, hist_all[cpu][slot], 1);
++		return;
++	}
++	if (targ_per_process)
++		hkey = btf ? next->tgid : BPF_CORE_READ(next, tgid);
++	else if (targ_per_thread)
++		hkey = pid;
++	else
++		hkey = btf ? pid_namespace(next) : pid_namespace_core(next);
++	histp = bpf_map_lookup_elem(&hists, &hkey);
++	if (!histp) {
++		struct hist init = {};
++
++		init.slots[slot] = 1;
++		bpf_probe_read_kernel_str(&init.comm, sizeof(init.comm), next->comm);
++		if (!bpf_map_update_elem(&hists, &hkey, &init, BPF_NOEXIST))
++			return;
++		histp = bpf_map_lookup_elem(&hists, &hkey);
++		if (!histp)
++			return;
++	}
+ 	__sync_fetch_and_add(&histp->slots[slot], 1);
++}
+ 
+-cleanup:
+-	bpf_map_delete_elem(&start, &pid);
++static __always_inline int handle_switch_btf(struct task_struct *prev, struct task_struct *next)
++{
++	u64 *tsp;
++	s64 delta;
++
++	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
++		return 0;
++	if (task_state_btf(prev) == TASK_RUNNING)
++		enqueue(prev, prev->tgid, prev->pid);
++
++	tsp = bpf_task_storage_get(&start, next, 0, 0);
++	if (!tsp || !*tsp)
++		return 0;
++	delta = bpf_ktime_get_ns() - *tsp;
++	*tsp = 0;
++	if (delta < 0)
++		return 0;
++	record(next, next->pid, delta, true);
+ 	return 0;
+ }
+ 
+@@ -136,8 +163,8 @@
+ {
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
+-
+-	return trace_enqueue(p->tgid, p->pid);
++	enqueue(p, p->tgid, p->pid);
++	return 0;
+ }
+ 
+ SEC("tp_btf/sched_wakeup_new")
+@@ -145,14 +172,36 @@
+ {
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
+-
+-	return trace_enqueue(p->tgid, p->pid);
++	enqueue(p, p->tgid, p->pid);
++	return 0;
+ }
+ 
+ SEC("tp_btf/sched_switch")
+ int BPF_PROG(sched_switch, bool preempt, struct task_struct *prev, struct task_struct *next)
+ {
+-	return handle_switch(preempt, prev, next);
++	return handle_switch_btf(prev, next);
++}
++
++/* raw_tp fallbacks (kernels without tp_btf): task storage needs BTF task
++ * pointers, so these keep the original HASH-based bookkeeping. */
++struct {
++	__uint(type, BPF_MAP_TYPE_HASH);
++	__uint(max_entries, MAX_ENTRIES);
++	__type(key, u32);
++	__type(value, u64);
++} start_raw SEC(".maps");
++
++static __always_inline int enqueue_raw(u32 tgid, u32 pid)
++{
++	u64 ts;
++
++	if (!pid)
++		return 0;
++	if (targ_tgid && targ_tgid != tgid)
++		return 0;
++	ts = bpf_ktime_get_ns();
++	bpf_map_update_elem(&start_raw, &pid, &ts, BPF_ANY);
++	return 0;
+ }
+ 
+ SEC("raw_tp/sched_wakeup")
+@@ -160,8 +209,7 @@
+ {
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
+-
+-	return trace_enqueue(BPF_CORE_READ(p, tgid), BPF_CORE_READ(p, pid));
++	return enqueue_raw(BPF_CORE_READ(p, tgid), BPF_CORE_READ(p, pid));
+ }
+ 
+ SEC("raw_tp/sched_wakeup_new")
+@@ -169,14 +217,29 @@
+ {
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
+-
+-	return trace_enqueue(BPF_CORE_READ(p, tgid), BPF_CORE_READ(p, pid));
++	return enqueue_raw(BPF_CORE_READ(p, tgid), BPF_CORE_READ(p, pid));
+ }
+ 
+ SEC("raw_tp/sched_switch")
+ int BPF_PROG(handle_sched_switch, bool preempt, struct task_struct *prev, struct task_struct *next)
+ {
+-	return handle_switch(preempt, prev, next);
++	u64 *tsp;
++	s64 delta;
++	u32 pid;
++
++	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
++		return 0;
++	if (get_task_state(prev) == TASK_RUNNING)
++		enqueue_raw(BPF_CORE_READ(prev, tgid), BPF_CORE_READ(prev, pid));
++	pid = BPF_CORE_READ(next, pid);
++	tsp = bpf_map_lookup_elem(&start_raw, &pid);
++	if (!tsp)
++		return 0;
++	delta = bpf_ktime_get_ns() - *tsp;
++	bpf_map_delete_elem(&start_raw, &pid);
++	if (delta >= 0)
++		record(next, pid, delta, false);
++	return 0;
+ }
+ 
+-char LICENSE[] SEC("license") = "GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";

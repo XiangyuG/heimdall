@@ -1,0 +1,68 @@
+--- ../llcstat.bpf.c	2026-11-12 12:24:24.008567185 -0700
++++ llcstat.bpf.c	2026-11-28 18:46:32.462424911 -0700
+@@ -1,9 +1,18 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020 Wenbo Zhang
++//
++// Optimized llcstat. Program/map names unchanged.
++//
++//  [L6] hit path is one lookup + add; the miss path inserts the first
++//       sample (with comm) in one NOEXIST update.
++//  [C3] comm is recorded when the {cpu,pid,tid} key is created instead of
++//       on every sample (only differs if the task renames itself, e.g. by
++//       exec'ing, while keeping its pid).
++//  The key already contains the cpu, so values are never shared between
++//  CPUs and need no atomics.
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
+-#include "maps.bpf.h"
+ 
+ #define MAX_ENTRIES	10240
+ #define TASK_COMM_LEN	16
+@@ -32,26 +41,33 @@
+ static __always_inline
+ int trace_event(__u64 sample_period, bool miss)
+ {
+-	struct llcstat_key_info key = {};
+-	struct llcstat_value_info *infop, zero = {};
+-
++	struct llcstat_key_info key;
++	struct llcstat_value_info *infop;
+ 	u64 pid_tgid = bpf_get_current_pid_tgid();
++
+ 	key.cpu = bpf_get_smp_processor_id();
+ 	key.pid = pid_tgid >> 32;
+-	if (targ_per_thread)
+-		key.tid = (u32)pid_tgid;
+-	else
+-		key.tid = key.pid;
++	key.tid = targ_per_thread ? (u32)pid_tgid : key.pid;
+ 
+-	infop = bpf_map_lookup_or_try_init(&infos, &key, &zero);
+-	if (!infop)
+-		return 0;
++	infop = bpf_map_lookup_elem(&infos, &key);
++	if (!infop) {
++		struct llcstat_value_info init = {};
++
++		if (miss)
++			init.miss = sample_period;
++		else
++			init.ref = sample_period;
++		bpf_get_current_comm(init.comm, sizeof(init.comm));
++		if (!bpf_map_update_elem(&infos, &key, &init, BPF_NOEXIST))
++			return 0;
++		infop = bpf_map_lookup_elem(&infos, &key);
++		if (!infop)
++			return 0;
++	}
+ 	if (miss)
+ 		infop->miss += sample_period;
+ 	else
+ 		infop->ref += sample_period;
+-	bpf_get_current_comm(infop->comm, sizeof(infop->comm));
+-
+ 	return 0;
+ }
+ 

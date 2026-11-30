@@ -1,0 +1,111 @@
+--- ../mountsnoop.bpf.c	2026-11-12 12:24:24.016567130 -0700
++++ mountsnoop.bpf.c	2026-11-28 18:46:45.830335222 -0700
+@@ -1,5 +1,14 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /* Copyright (c) 2021 Hengqi Chen */
++/*
++ * Optimized mountsnoop. Program names and event layout unchanged.
++ *
++ *  [S3] args: HASH(tid) -> TASK_STORAGE of the current task (enter writes
++ *       it in place, exit reads it and clears op; no hash update/lookup/
++ *       delete, no 48-byte stack copy). Kernel >= 5.11.
++ *  [L1] mnt_ns is read through bpf_get_current_task_btf() with plain loads
++ *       (nsproxy->mnt_ns->ns.inum) instead of three probe reads.
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+@@ -161,9 +170,9 @@
+ const volatile pid_t target_pid = 0;
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, __u32);
++	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
++	__uint(map_flags, BPF_F_NO_PREALLOC);
++	__type(key, int);
+ 	__type(value, struct arg);
+ } args SEC(".maps");
+ 
+@@ -172,29 +181,19 @@
+ 	__u64 pid_tgid = bpf_get_current_pid_tgid();
+ 	__u32 pid = pid_tgid >> 32;
+ 	__u32 tid = (__u32)pid_tgid;
+-	struct arg arg = {};
++	struct arg *arg;
+ 
+ 	if (target_pid && target_pid != pid)
+ 		return 0;
+-
+-	arg.ts = bpf_ktime_get_ns();
+-	arg.op = op;
+-
+-	switch (op) {
+-	case MOUNT:
+-	case UMOUNT:
+-	case FSOPEN:
+-	case FSCONFIG:
+-	case FSMOUNT:
+-	case MOVE_MOUNT:
+-		__builtin_memcpy(&arg.sys, sys_arg, sizeof(*sys_arg));
+-		break;
+-	default:
+-		goto skip;
+-	}
+-
+-	bpf_map_update_elem(&args, &tid, &arg, BPF_ANY);
+-skip:
++	if (op < MOUNT || op > MOVE_MOUNT)
++		return 0;
++	arg = bpf_task_storage_get(&args, bpf_get_current_task_btf(), 0,
++				   BPF_LOCAL_STORAGE_GET_F_CREATE);
++	if (!arg)
++		return 0;
++	arg->ts = bpf_ktime_get_ns();
++	arg->op = op;
++	__builtin_memcpy(&arg->sys, sys_arg, sizeof(*sys_arg));
+ 	return 0;
+ };
+ 
+@@ -207,20 +206,20 @@
+ 	struct event *eventp;
+ 	struct arg *argp;
+ 
+-	argp = bpf_map_lookup_elem(&args, &tid);
+-	if (!argp)
++	argp = bpf_task_storage_get(&args, bpf_get_current_task_btf(), 0, 0);
++	if (!argp || !argp->op)
+ 		return 0;
+ 
+ 	eventp = reserve_buf(sizeof(*eventp));
+ 	if (!eventp)
+ 		goto cleanup;
+ 
+-	task = (struct task_struct *)bpf_get_current_task();
++	task = bpf_get_current_task_btf();
+ 	eventp->delta = bpf_ktime_get_ns() - argp->ts;
+ 	eventp->op = argp->op;
+ 	eventp->pid = pid;
+ 	eventp->tid = tid;
+-	eventp->mnt_ns = BPF_CORE_READ(task, nsproxy, mnt_ns, ns.inum);
++	eventp->mnt_ns = task->nsproxy->mnt_ns->ns.inum;
+ 	eventp->ret = ret;
+ 	bpf_get_current_comm(&eventp->comm, sizeof(eventp->comm));
+ 
+@@ -278,12 +277,14 @@
+ 					sizeof(eventp->move_mount.to_pathname),
+ 					argp->sys.move_mount.to_pathname);
+ 		break;
++	default:
++		break;
+ 	}
+ 
+ 	submit_buf(ctx, eventp, sizeof(*eventp));
+ 
+ cleanup:
+-	bpf_map_delete_elem(&args, &tid);
++	argp->op = OP_MIN;	/* consumed */
+ 	return 0;
+ }
+ 

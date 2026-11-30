@@ -1,0 +1,238 @@
+--- ../fsdist.bpf.c	2026-11-12 12:24:23.980567377 -0700
++++ fsdist.bpf.c	2026-11-28 18:07:37.897696216 -0700
+@@ -1,11 +1,19 @@
+ /* SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause) */
+ /* Copyright (c) 2021 Hengqi Chen */
++/*
++ * Aggressively optimized fsdist. Program names unchanged.
++ *
++ *  [S3] starts: HASH(tid) -> TASK_STORAGE (one storage lookup per probe,
++ *       no update/lookup/delete triple). Needs kernel >= 5.11.
++ *  [S1] hists sharded per CPU: hists[cpu][op], plain increments; userspace
++ *       sums over CPUs.
++ *  [L7] probe_return is always inlined so `op` is a constant per program
++ *       and the op >= F_MAX_OP check folds away.
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
+-#include "bits.bpf.h"
+-
+-#define MAX_ENTRIES	10240
++#include "opt_common.bpf.h"
+ 
+ const volatile pid_t target_pid = 0;
+ const volatile bool in_ms = false;
+@@ -25,181 +33,55 @@
+ 	__u32 slots[MAX_SLOTS];
+ };
+ 
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, __u32);
+-	__type(value, __u64);
+-} starts SEC(".maps");
++DEFINE_TASK_TS_MAP(starts);
+ 
+-struct hist hists[F_MAX_OP] = {};
++struct hist hists[NR_SHARDS][F_MAX_OP] __attribute__((aligned(64))) = {};
+ 
+-static int probe_entry()
++static __always_inline int probe_entry(void)
+ {
+-	__u64 pid_tgid = bpf_get_current_pid_tgid();
+-	__u32 pid = pid_tgid >> 32;
+-	__u32 tid = (__u32)pid_tgid;
+-	__u64 ts;
++	__u64 *tsp;
+ 
+-	if (target_pid && target_pid != pid)
++	if (target_pid && target_pid != (__u32)(bpf_get_current_pid_tgid() >> 32))
+ 		return 0;
+-
+-	ts = bpf_ktime_get_ns();
+-	bpf_map_update_elem(&starts, &tid, &ts, BPF_ANY);
++	tsp = task_ts_get(&starts, true);
++	if (tsp)
++		*tsp = bpf_ktime_get_ns();
+ 	return 0;
+ }
+ 
+-static int probe_return(enum fs_file_op op)
++static __always_inline int probe_return(enum fs_file_op op)
+ {
+-	__u32 tid = (__u32)bpf_get_current_pid_tgid();
+ 	__u64 ts = bpf_ktime_get_ns();
+ 	__u64 *tsp, slot;
+ 	__s64 delta;
++	__u64 cpu;
+ 
+-	tsp = bpf_map_lookup_elem(&starts, &tid);
+-	if (!tsp)
++	tsp = task_ts_get(&starts, false);
++	if (!tsp || !*tsp)
+ 		return 0;
+-
+-	if (op >= F_MAX_OP)
+-		goto cleanup;
+-
+ 	delta = (__s64)(ts - *tsp);
++	*tsp = 0;
+ 	if (delta < 0)
+-		goto cleanup;
+-
+-	if (in_ms)
+-		delta /= 1000000;
+-	else
+-		delta /= 1000;
+-
+-	slot = log2l(delta);
++		return 0;
++	delta = in_ms ? delta / 1000000 : delta / 1000;
++	slot = log2_u64(delta);
+ 	if (slot >= MAX_SLOTS)
+ 		slot = MAX_SLOTS - 1;
+-	__sync_fetch_and_add(&hists[op].slots[slot], 1);
+-
+-cleanup:
+-	bpf_map_delete_elem(&starts, &tid);
++	cpu = shard_id();
++	SHARD_ADD(cpu, hists[cpu][op].slots[slot], 1);
+ 	return 0;
+ }
+ 
+-SEC("kprobe/dummy_file_read")
+-int BPF_KPROBE(file_read_entry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("kretprobe/dummy_file_read")
+-int BPF_KRETPROBE(file_read_exit)
+-{
+-	return probe_return(F_READ);
+-}
+-
+-SEC("kprobe/dummy_file_write")
+-int BPF_KPROBE(file_write_entry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("kretprobe/dummy_file_write")
+-int BPF_KRETPROBE(file_write_exit)
+-{
+-	return probe_return(F_WRITE);
+-}
+-
+-SEC("kprobe/dummy_file_open")
+-int BPF_KPROBE(file_open_entry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("kretprobe/dummy_file_open")
+-int BPF_KRETPROBE(file_open_exit)
+-{
+-	return probe_return(F_OPEN);
+-}
+-
+-SEC("kprobe/dummy_file_sync")
+-int BPF_KPROBE(file_sync_entry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("kretprobe/dummy_file_sync")
+-int BPF_KRETPROBE(file_sync_exit)
+-{
+-	return probe_return(F_FSYNC);
+-}
+-
+-SEC("kprobe/dummy_getattr")
+-int BPF_KPROBE(getattr_entry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("kretprobe/dummy_getattr")
+-int BPF_KRETPROBE(getattr_exit)
+-{
+-	return probe_return(F_GETATTR);
+-}
+-
+-SEC("fentry/dummy_file_read")
+-int BPF_PROG(file_read_fentry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("fexit/dummy_file_read")
+-int BPF_PROG(file_read_fexit)
+-{
+-	return probe_return(F_READ);
+-}
+-
+-SEC("fentry/dummy_file_write")
+-int BPF_PROG(file_write_fentry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("fexit/dummy_file_write")
+-int BPF_PROG(file_write_fexit)
+-{
+-	return probe_return(F_WRITE);
+-}
+-
+-SEC("fentry/dummy_file_open")
+-int BPF_PROG(file_open_fentry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("fexit/dummy_file_open")
+-int BPF_PROG(file_open_fexit)
+-{
+-	return probe_return(F_OPEN);
+-}
+-
+-SEC("fentry/dummy_file_sync")
+-int BPF_PROG(file_sync_fentry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("fexit/dummy_file_sync")
+-int BPF_PROG(file_sync_fexit)
+-{
+-	return probe_return(F_FSYNC);
+-}
+-
+-SEC("fentry/dummy_getattr")
+-int BPF_PROG(getattr_fentry)
+-{
+-	return probe_entry();
+-}
+-
+-SEC("fexit/dummy_getattr")
+-int BPF_PROG(getattr_fexit)
+-{
+-	return probe_return(F_GETATTR);
+-}
++#define FS_PROBES(kname, fname, OP)					\
++SEC("kprobe/dummy_" #fname) int BPF_KPROBE(kname##_entry) { return probe_entry(); } \
++SEC("kretprobe/dummy_" #fname) int BPF_KRETPROBE(kname##_exit) { return probe_return(OP); } \
++SEC("fentry/dummy_" #fname) int BPF_PROG(kname##_fentry) { return probe_entry(); } \
++SEC("fexit/dummy_" #fname) int BPF_PROG(kname##_fexit) { return probe_return(OP); }
++
++FS_PROBES(file_read, file_read, F_READ)
++FS_PROBES(file_write, file_write, F_WRITE)
++FS_PROBES(file_open, file_open, F_OPEN)
++FS_PROBES(file_sync, file_sync, F_FSYNC)
++FS_PROBES(getattr, getattr, F_GETATTR)
+ 
+-char LICENSE[] SEC("license") = "Dual BSD/GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "Dual BSD/GPL";

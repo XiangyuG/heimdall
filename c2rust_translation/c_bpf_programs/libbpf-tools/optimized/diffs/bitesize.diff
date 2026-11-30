@@ -1,0 +1,124 @@
+--- ../bitesize.bpf.c	2026-11-12 12:24:23.940567652 -0700
++++ bitesize.bpf.c	2026-11-28 18:22:15.580080480 -0700
+@@ -1,21 +1,25 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020 Wenbo Zhang
++//
++// Aggressively optimized bitesize. Program/map names unchanged.
++//
++//  [S1] hists is a PERCPU_HASH: processes with the same comm issuing I/O
++//       from different CPUs no longer bounce one value's cache line with
++//       LOCK XADD; plain adds on the CPU-local copy. Userspace sums slots
++//       over CPUs.
++//  [L1] tp_btf: disk major/first_minor are plain loads (filter_dev only).
++//  [L6] miss path: one NOEXIST insert of a value holding the first sample.
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
+ #include <bpf/bpf_core_read.h>
+-#include "bits.bpf.h"
+ #include "core_fixes.bpf.h"
++#include "opt_common.bpf.h"
+ 
+ #define TASK_COMM_LEN	16
+ #define DISK_NAME_LEN	32
+ #define MAX_SLOTS	20
+ 
+-#define MINORBITS	20
+-#define MINORMASK	((1U << MINORBITS) - 1)
+-
+-#define MKDEV(ma, mi)	(((ma) << MINORBITS) | (mi))
+-
+ struct hist_key {
+ 	char comm[TASK_COMM_LEN];
+ };
+@@ -31,14 +35,12 @@
+ extern __u32 LINUX_KERNEL_VERSION __kconfig;
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
++	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+ 	__uint(max_entries, 10240);
+ 	__type(key, struct hist_key);
+ 	__type(value, struct hist);
+ } hists SEC(".maps");
+ 
+-static struct hist initial_hist;
+-
+ static __always_inline bool comm_allowed(const char *comm)
+ {
+ 	int i;
+@@ -50,55 +52,43 @@
+ 	return true;
+ }
+ 
+-static int trace_rq_issue(struct request *rq)
++static __always_inline int trace_rq_issue(struct request *rq)
+ {
+ 	struct hist_key hkey;
+ 	struct hist *histp;
+ 	u64 slot;
+ 
+-	if (filter_dev) {
+-		struct gendisk *disk = get_disk(rq);
+-		u32 dev;
+-
+-		dev = disk ? MKDEV(BPF_CORE_READ(disk, major),
+-				BPF_CORE_READ(disk, first_minor)) : 0;
+-		if (targ_dev != dev)
+-			return 0;
+-	}
++	if (filter_dev && targ_dev != disk_dev_btf(get_disk_btf(rq)))
++		return 0;
+ 	bpf_get_current_comm(&hkey.comm, sizeof(hkey.comm));
+ 	if (!comm_allowed(hkey.comm))
+ 		return 0;
+-
+-	histp = bpf_map_lookup_elem(&hists, &hkey);
+-	if (!histp) {
+-		bpf_map_update_elem(&hists, &hkey, &initial_hist, 0);
+-		histp = bpf_map_lookup_elem(&hists, &hkey);
+-		if (!histp)
+-			return 0;
+-	}
+-	slot = log2l(rq->__data_len / 1024);
++	slot = log2_u64(rq->__data_len / 1024);
+ 	if (slot >= MAX_SLOTS)
+ 		slot = MAX_SLOTS - 1;
+-	__sync_fetch_and_add(&histp->slots[slot], 1);
++	histp = bpf_map_lookup_elem(&hists, &hkey);
++	if (histp) {
++		histp->slots[slot]++;
++		return 0;
++	}
++	struct hist init = {};
+ 
++	init.slots[slot] = 1;
++	if (!bpf_map_update_elem(&hists, &hkey, &init, BPF_NOEXIST))
++		return 0;
++	histp = bpf_map_lookup_elem(&hists, &hkey);
++	if (histp)
++		histp->slots[slot]++;
+ 	return 0;
+ }
+ 
+ SEC("tp_btf/block_rq_issue")
+ int BPF_PROG(block_rq_issue)
+ {
+-	/**
+-	 * commit a54895fa (block: remove the request_queue to argument
+-	 * request based tracepoints) changed tracepoint argument list
+-	 * from TP_PROTO(struct request_queue *q, struct request *rq)
+-	 * to TP_PROTO(struct request *rq)
+-	 * see:
+-	 *     https://github.com/torvalds/linux/commit/a54895fa
+-	 */
+ 	if (LINUX_KERNEL_VERSION >= KERNEL_VERSION(5, 10, 137))
+ 		return trace_rq_issue((void *)ctx[0]);
+ 	else
+ 		return trace_rq_issue((void *)ctx[1]);
+ }
+ 
+-char LICENSE[] SEC("license") = "GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";

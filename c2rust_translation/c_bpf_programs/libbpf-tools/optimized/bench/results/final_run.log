@@ -1,0 +1,40 @@
+biolatency   orig=   657.0ns opt=   645.5ns speedup=1.018
+biopattern   orig=   186.0ns opt=   111.9ns speedup=1.662
+biosnoop     orig=  1436.2ns opt=   847.8ns speedup=1.694  records orig=3157863 opt=3623188 lost 0/0
+biostacks    orig=  1678.0ns opt=  1484.9ns speedup=1.13
+biotop       orig=   786.0ns opt=   552.0ns speedup=1.424
+bitesize     orig=   242.1ns opt=   198.7ns speedup=1.218
+cachestat    orig=    78.7ns opt=    38.4ns speedup=2.051
+capable      orig=  1097.4ns opt=   311.7ns speedup=3.52  records orig=16351597 opt=26813799 lost 0/0
+cpudist      orig=   968.2ns opt=   425.7ns speedup=2.274
+cpufreq      orig=    80.2ns opt=    70.9ns speedup=1.131
+execsnoop    orig=  4355.5ns opt=  3643.1ns speedup=1.196  records orig=157355 opt=162080 lost 0/0
+exitsnoop    orig=  5096.5ns opt=  3566.6ns speedup=1.429  records orig=154385 opt=160511 lost 0/0
+filetop      orig=   277.2ns opt=   116.9ns speedup=2.371
+fsdist       orig=   246.8ns opt=   122.0ns speedup=2.024
+fsslower     orig=  1218.1ns opt=   466.3ns speedup=2.612  records orig=14998965 opt=20665042 lost 0/0
+funclatency  orig=   270.6ns opt=   133.2ns speedup=2.032
+futexctn     orig=   598.3ns opt=   573.3ns speedup=1.044
+hardiqs      orig=   660.3ns opt=   419.3ns speedup=1.575
+klockstat    orig=  1574.0ns opt=  1610.5ns speedup=0.977
+llcstat      orig=   231.2ns opt=   184.4ns speedup=1.254
+mountsnoop   orig=  5759.7ns opt=  5730.2ns speedup=1.005  records orig=983 opt=984 lost 0/0
+offcputime   orig=  5202.6ns opt=  4322.0ns speedup=1.204
+profile      orig=  1568.7ns opt=  1552.7ns speedup=1.01
+runqlat      orig=   858.5ns opt=   384.0ns speedup=2.236
+runqslower   orig=  1085.7ns opt=   342.1ns speedup=3.174  records orig=3898528 opt=5592933 lost 0/0
+slabratetop  orig=   118.5ns opt=    59.6ns speedup=1.988
+solisten     orig= 11357.5ns opt=  7800.8ns speedup=1.456  records orig=2462 opt=2463 lost 0/0
+statsnoop    orig=  1205.3ns opt=   389.2ns speedup=3.097  records orig=16583910 opt=25225076 lost 0/0
+syncsnoop    orig=  9480.5ns opt=  6494.0ns speedup=1.46  records orig=815 opt=812 lost 0/0
+syscount     orig=   170.8ns opt=    49.4ns speedup=3.459
+tcpconnect   orig=  6949.2ns opt=  4006.9ns speedup=1.734  records orig=9170 opt=9118 lost 0/0
+tcpconnlat   orig=  2109.3ns opt=  1812.7ns speedup=1.164  records orig=9087 opt=9111 lost 0/0
+tcplife      orig=  3242.5ns opt=  2584.8ns speedup=1.254  records orig=18192 opt=18205 lost 0/0
+tcprtt       orig=  1260.0ns opt=   698.0ns speedup=1.805
+tcpstates    orig=  7295.5ns opt=  5825.6ns speedup=1.252  records orig=90668 opt=90777 lost 0/0
+tcpsynbl     orig=  1728.0ns opt=  1684.4ns speedup=1.026
+tcptop       orig=  3736.0ns opt=  2962.0ns speedup=1.261
+tcptracer    orig=  3755.1ns opt=  2766.6ns speedup=1.357  records orig=36885 opt=36474 lost 0/0
+vfsstat      orig=    73.8ns opt=    43.8ns speedup=1.683
+wakeuptime   orig=  1735.3ns opt=  1447.2ns speedup=1.199

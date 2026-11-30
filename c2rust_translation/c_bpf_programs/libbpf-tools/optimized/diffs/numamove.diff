@@ -1,0 +1,144 @@
+--- ../numamove.bpf.c	2026-11-12 12:24:24.020567102 -0700
++++ numamove.bpf.c	2026-11-28 19:37:38.716064593 -0700
+@@ -1,94 +1,76 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020 Wenbo Zhang
++//
++// Aggressively optimized numamove. Program names unchanged.
++//
++//  [S3] start: HASH(pid) -> TASK_STORAGE (kernel >= 5.11); the exit
++//       consumes the stamp by clearing it.
++//  [S1] latency/num are sharded per CPU (stats[cpu].{latency,num}) with
++//       plain adds; userspace sums over CPUs.
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
++#include "opt_common.bpf.h"
+ 
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, 10240);
+-	__type(key, u32);
+-	__type(value, u64);
+-} start SEC(".maps");
++DEFINE_TASK_TS_MAP(start);
+ 
+-__u64 latency = 0;
+-__u64 num = 0;
++struct mstat {
++	__u64 latency;
++	__u64 num;
++	__u64 pad[6];
++};
+ 
+-static int __migrate_misplaced(void)
+-{
+-	u32 pid = bpf_get_current_pid_tgid();
+-	u64 ts = bpf_ktime_get_ns();
+-
+-	bpf_map_update_elem(&start, &pid, &ts, 0);
+-	return 0;
+-}
+-
+-SEC("fentry/migrate_misplaced_page")
+-int BPF_PROG(fentry_migrate_misplaced_page)
+-{
+-	return __migrate_misplaced();
+-}
+-
+-SEC("fentry/migrate_misplaced_folio")
+-int BPF_PROG(fentry_migrate_misplaced_folio)
+-{
+-	return __migrate_misplaced();
+-}
++struct mstat stats[NR_SHARDS] __attribute__((aligned(64))) = {};
+ 
+-SEC("kprobe/migrate_misplaced_page")
+-int BPF_PROG(kprobe_migrate_misplaced_page)
++static __always_inline int __migrate_misplaced(void)
+ {
+-	return __migrate_misplaced();
+-}
++	u64 *tsp = task_ts_get(&start, true);
+ 
+-SEC("kprobe/migrate_misplaced_folio")
+-int BPF_PROG(kprobe_migrate_misplaced_folio)
+-{
+-	return __migrate_misplaced();
++	if (tsp)
++		*tsp = bpf_ktime_get_ns();
++	return 0;
+ }
+ 
+-static int __migrate_misplaced_exit(void)
++static __always_inline int __migrate_misplaced_exit(void)
+ {
+-	u32 pid = bpf_get_current_pid_tgid();
+-	u64 *tsp, ts = bpf_ktime_get_ns();
++	u64 ts = bpf_ktime_get_ns(), *tsp, c;
+ 	s64 delta;
+ 
+-	tsp = bpf_map_lookup_elem(&start, &pid);
+-	if (!tsp)
++	tsp = task_ts_get(&start, false);
++	if (!tsp || !*tsp)
+ 		return 0;
+ 	delta = (s64)(ts - *tsp);
++	*tsp = 0;
+ 	if (delta < 0)
+-		goto cleanup;
+-	__sync_fetch_and_add(&latency, delta / 1000000U);
+-	__sync_fetch_and_add(&num, 1);
+-
+-cleanup:
+-	bpf_map_delete_elem(&start, &pid);
++		return 0;
++	c = shard_id();
++	SHARD_ADD(c, stats[c].latency, delta / 1000000U);
++	SHARD_ADD(c, stats[c].num, 1);
+ 	return 0;
+ }
+ 
++SEC("fentry/migrate_misplaced_page")
++int BPF_PROG(fentry_migrate_misplaced_page) { return __migrate_misplaced(); }
++
++SEC("fentry/migrate_misplaced_folio")
++int BPF_PROG(fentry_migrate_misplaced_folio) { return __migrate_misplaced(); }
++
++SEC("kprobe/migrate_misplaced_page")
++int BPF_PROG(kprobe_migrate_misplaced_page) { return __migrate_misplaced(); }
++
++SEC("kprobe/migrate_misplaced_folio")
++int BPF_PROG(kprobe_migrate_misplaced_folio) { return __migrate_misplaced(); }
++
+ SEC("fexit/migrate_misplaced_page")
+-int BPF_PROG(fexit_migrate_misplaced_page_exit)
+-{
+-	return __migrate_misplaced_exit();
+-}
++int BPF_PROG(fexit_migrate_misplaced_page_exit) { return __migrate_misplaced_exit(); }
+ 
+ SEC("fexit/migrate_misplaced_folio")
+-int BPF_PROG(fexit_migrate_misplaced_folio_exit)
+-{
+-	return __migrate_misplaced_exit();
+-}
++int BPF_PROG(fexit_migrate_misplaced_folio_exit) { return __migrate_misplaced_exit(); }
+ 
+ SEC("kretprobe/migrate_misplaced_page")
+-int BPF_PROG(kretprobe_migrate_misplaced_page_exit)
+-{
+-	return __migrate_misplaced_exit();
+-}
++int BPF_PROG(kretprobe_migrate_misplaced_page_exit) { return __migrate_misplaced_exit(); }
+ 
+ SEC("kretprobe/migrate_misplaced_folio")
+-int BPF_PROG(kretprobe_migrate_misplaced_folio_exit)
+-{
+-	return __migrate_misplaced_exit();
+-}
++int BPF_PROG(kretprobe_migrate_misplaced_folio_exit) { return __migrate_misplaced_exit(); }
+ 
+-char LICENSE[] SEC("license") = "GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";

@@ -1,0 +1,137 @@
+--- ../funclatency.bpf.c	2026-11-12 12:24:23.988567322 -0700
++++ funclatency.bpf.c	2026-11-28 18:09:27.928989800 -0700
+@@ -1,13 +1,25 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Copyright (c) 2021 Google LLC. */
++/*
++ * Aggressively optimized funclatency. Program names unchanged.
++ *
++ *  [S3] starts: HASH(pid) -> TASK_STORAGE (kernel >= 5.11).
++ *  [S1] hist sharded per CPU (hist[cpu][slot], 128 B rows), plain adds;
++ *       userspace sums over CPUs.
++ *  [C6] exit no longer re-checks the cgroup: a pending start stamp only
++ *       exists if entry already passed the filter for this very task, and a
++ *       task does not change cgroup between entry and return of one call in
++ *       practice (cgroup migration mid-call would be the only difference).
++ *  [L7] units is folded (rodata) and log2 is branch-light.
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_core_read.h>
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
+-#include "bits.bpf.h"
++#include "opt_common.bpf.h"
+ 
+-#define MAX_PIDS 102400
+ #define MAX_SLOTS 25
++#define HIST_ROW 32	/* 25 slots padded to 128 bytes */
+ 
+ enum units {
+ 	NSEC,
+@@ -26,30 +38,42 @@
+ 	__uint(max_entries, 1);
+ } cgroup_map SEC(".maps");
+ 
+-/* key: pid.  value: start time */
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_PIDS);
+-	__type(key, u32);
+-	__type(value, u64);
+-} starts SEC(".maps");
++DEFINE_TASK_TS_MAP(starts);
+ 
+-__u32 hist[MAX_SLOTS] = {};
++__u32 hist[NR_SHARDS][HIST_ROW] __attribute__((aligned(64))) = {};
+ 
+-static void entry(void)
++static __always_inline void entry(void)
+ {
+-	u64 id = bpf_get_current_pid_tgid();
+-	u32 tgid = id >> 32;
+-	u32 pid = id;
+-	u64 nsec;
++	__u64 *tsp;
+ 
++	if (targ_tgid && targ_tgid != (u32)(bpf_get_current_pid_tgid() >> 32))
++		return;
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return;
++	tsp = task_ts_get(&starts, true);
++	if (tsp)
++		*tsp = bpf_ktime_get_ns();
++}
++
++static __always_inline void exit(void)
++{
++	u64 nsec = bpf_ktime_get_ns();
++	u64 *tsp, slot, delta, cpu;
+ 
+-	if (targ_tgid && targ_tgid != tgid)
++	tsp = task_ts_get(&starts, false);
++	if (!tsp || !*tsp)
+ 		return;
+-	nsec = bpf_ktime_get_ns();
+-	bpf_map_update_elem(&starts, &pid, &nsec, BPF_ANY);
++	delta = nsec - *tsp;
++	*tsp = 0;
++	if (units == USEC)
++		delta /= 1000;
++	else if (units == MSEC)
++		delta /= 1000000;
++	slot = log2_u64(delta);
++	if (slot >= MAX_SLOTS)
++		slot = MAX_SLOTS - 1;
++	cpu = shard_id();
++	SHARD_ADD(cpu, hist[cpu][slot], 1);
+ }
+ 
+ SEC("fentry/dummy_fentry")
+@@ -66,40 +90,6 @@
+ 	return 0;
+ }
+ 
+-static void exit(void)
+-{
+-	u64 *start;
+-	u64 nsec = bpf_ktime_get_ns();
+-	u64 id = bpf_get_current_pid_tgid();
+-	u32 pid = id;
+-	u64 slot, delta;
+-
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return;
+-
+-	start = bpf_map_lookup_elem(&starts, &pid);
+-	if (!start)
+-		return;
+-
+-	delta = nsec - *start;
+-
+-	switch (units) {
+-	case USEC:
+-		delta /= 1000;
+-		break;
+-	case MSEC:
+-		delta /= 1000000;
+-		break;
+-	}
+-
+-	slot = log2l(delta);
+-	if (slot >= MAX_SLOTS)
+-		slot = MAX_SLOTS - 1;
+-	__sync_fetch_and_add(&hist[slot], 1);
+-
+-	bpf_map_delete_elem(&starts, &pid);
+-}
+-
+ SEC("fexit/dummy_fexit")
+ int BPF_PROG(dummy_fexit)
+ {
+@@ -114,4 +104,4 @@
+ 	return 0;
+ }
+ 
+-char LICENSE[] SEC("license") = "GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";

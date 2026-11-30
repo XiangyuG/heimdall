@@ -1,0 +1,106 @@
+--- ../solisten.bpf.c	2026-11-12 12:24:24.080566690 -0700
++++ solisten.bpf.c	2026-11-28 18:36:44.850382058 -0700
+@@ -1,5 +1,15 @@
+ /* SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause) */
+ /* Copyright (c) 2021 Hengqi Chen */
++/*
++ * Aggressively optimized solisten. Program names and event layout unchanged.
++ *
++ *  [L1] fexit: sock->sk, family, type and addresses are plain loads (only
++ *       inet_sport, outside struct sock, is still probe-read).
++ *  [S5] events: PERF_EVENT_ARRAY -> RINGBUF; the fexit builds the event in
++ *       place (zeroed first like `event = {}`); the kretprobe fallback
++ *       outputs the stashed map value with bpf_ringbuf_output().
++ *       Userspace must use ring_buffer__new().
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+@@ -31,12 +41,11 @@
+ } values SEC(".maps");
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+-	__uint(key_size, sizeof(__u32));
+-	__uint(value_size, sizeof(__u32));
++	__uint(type, BPF_MAP_TYPE_RINGBUF);
++	__uint(max_entries, 256 * 1024);
+ } events SEC(".maps");
+ 
+-static void fill_event(struct event *event, struct socket *sock)
++static __always_inline void fill_event_core(struct event *event, struct socket *sock)
+ {
+ 	__u16 family, type;
+ 	struct sock *sk;
+@@ -46,7 +55,6 @@
+ 	inet = (struct inet_sock *)sk;
+ 	family = BPF_CORE_READ(sk, __sk_common.skc_family);
+ 	type = BPF_CORE_READ(sock, type);
+-
+ 	event->proto = ((__u32)family << 16) | type;
+ 	event->port = bpf_ntohs(BPF_CORE_READ(inet, inet_sport));
+ 	if (family == AF_INET)
+@@ -66,8 +74,7 @@
+ 
+ 	if (target_pid && target_pid != pid)
+ 		return 0;
+-
+-	fill_event(&event, sock);
++	fill_event_core(&event, sock);
+ 	event.pid = pid;
+ 	event.backlog = backlog;
+ 	bpf_map_update_elem(&values, &tid, &event, BPF_ANY);
+@@ -83,9 +90,8 @@
+ 	eventp = bpf_map_lookup_elem(&values, &tid);
+ 	if (!eventp)
+ 		return 0;
+-
+ 	eventp->ret = ret;
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, eventp, sizeof(*eventp));
++	bpf_ringbuf_output(&events, eventp, sizeof(*eventp), 0);
+ 	bpf_map_delete_elem(&values, &tid);
+ 	return 0;
+ }
+@@ -93,19 +99,31 @@
+ SEC("fexit/inet_listen")
+ int BPF_PROG(inet_listen_fexit, struct socket *sock, int backlog, int ret)
+ {
+-	__u64 pid_tgid = bpf_get_current_pid_tgid();
+-	__u32 pid = pid_tgid >> 32;
+-	struct event event = {};
++	__u32 pid = bpf_get_current_pid_tgid() >> 32;
++	struct sock *sk;
++	struct event *e;
++	__u16 family;
+ 
+ 	if (target_pid && target_pid != pid)
+ 		return 0;
+-
+-	fill_event(&event, sock);
+-	event.pid = pid;
+-	event.backlog = backlog;
+-	event.ret = ret;
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, &event, sizeof(event));
++	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
++	if (!e)
++		return 0;
++	__builtin_memset(e, 0, sizeof(*e));
++	sk = sock->sk;
++	family = sk->__sk_common.skc_family;
++	e->proto = ((__u32)family << 16) | (__u16)sock->type;
++	e->port = bpf_ntohs(BPF_CORE_READ((struct inet_sock *)sk, inet_sport));
++	if (family == AF_INET)
++		e->addr[0] = sk->__sk_common.skc_rcv_saddr;
++	else if (family == AF_INET6)
++		__builtin_memcpy(e->addr, &sk->__sk_common.skc_v6_rcv_saddr, 16);
++	bpf_get_current_comm(e->task, sizeof(e->task));
++	e->pid = pid;
++	e->backlog = backlog;
++	e->ret = ret;
++	bpf_ringbuf_submit(e, 0);
+ 	return 0;
+ }
+ 
+-char LICENSE[] SEC("license") = "Dual BSD/GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "Dual BSD/GPL";
