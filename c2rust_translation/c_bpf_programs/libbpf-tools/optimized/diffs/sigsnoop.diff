@@ -1,0 +1,183 @@
+--- ../sigsnoop.bpf.c	2026-11-12 12:24:24.068566773 -0700
++++ sigsnoop.bpf.c	2026-11-28 19:37:38.716064593 -0700
+@@ -1,8 +1,27 @@
+ // SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
+ /* Copyright (c) 2021~2022 Hengqi Chen */
++/*
++ * Aggressively optimized sigsnoop. Program names and event layout unchanged.
++ *
++ *  [L1] signal_generate: the target's comm is already in the tracepoint
++ *       record (ctx->comm, the comm of the task being signalled), so the
++ *       bpf_task_from_pid() kfunc lookup + refcount + probe read is
++ *       replaced by a 16-byte copy from the context.
++ *  [S3] values: HASH(tid) -> TASK_STORAGE of the current task; the exit
++ *       consumes the entry by clearing a `valid` flag (not sig: kill(pid, 0)
++ *       is traced too).
++ *  [S5] events: PERF_EVENT_ARRAY -> RINGBUF (in place for signal_generate,
++ *       bpf_ringbuf_output of the stashed value for the syscall pairs).
++ *       Userspace must use ring_buffer__new().
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ 
++#ifndef bpf_ksym_exists	/* libbpf < 1.2 headers */
++#define bpf_ksym_exists(sym) ({ _Static_assert(!__builtin_constant_p(!!sym), \
++					       #sym " should be marked as __weak"); !!sym; })
++#endif
++
+ extern struct task_struct *bpf_task_from_pid(s32 pid) __weak __ksym;
+ extern void bpf_task_release(struct task_struct *p) __weak __ksym;
+ 
+@@ -23,17 +42,21 @@
+ const volatile int target_signals = 0;
+ const volatile bool failed_only = false;
+ 
++struct pending {
++	struct event e;
++	__u32 valid;
++};
++
+ struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, __u32);
+-	__type(value, struct event);
++	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
++	__uint(map_flags, BPF_F_NO_PREALLOC);
++	__type(key, int);
++	__type(value, struct pending);
+ } values SEC(".maps");
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+-	__uint(key_size, sizeof(__u32));
+-	__uint(value_size, sizeof(__u32));
++	__uint(type, BPF_MAP_TYPE_RINGBUF);
++	__uint(max_entries, 256 * 1024);
+ } events SEC(".maps");
+ 
+ static __always_inline bool is_target_signal(int sig)
+@@ -63,49 +86,45 @@
+ 	tcomm[3] = '\0';
+ }
+ 
+-static int probe_entry(pid_t tpid, int sig)
++static __always_inline int probe_entry(pid_t tpid, int sig)
+ {
+-	struct event event = {};
++	struct pending *p;
+ 	__u64 pid_tgid;
+-	__u32 pid, tid;
+-
+-        if (!is_target_signal(sig))
+-          return 0;
++	__u32 pid;
+ 
+-        pid_tgid = bpf_get_current_pid_tgid();
+-        pid = pid_tgid >> 32;
+-	tid = (__u32)pid_tgid;
++	if (!is_target_signal(sig))
++		return 0;
++	pid_tgid = bpf_get_current_pid_tgid();
++	pid = pid_tgid >> 32;
+ 	if (filtered_pid && pid != filtered_pid)
+ 		return 0;
+-
+-	get_tcomm(tpid, event.tcomm, sizeof(event.tcomm));
+-
+-	event.pid = pid;
+-	event.tpid = tpid;
+-	event.sig = sig;
+-	bpf_get_current_comm(event.comm, sizeof(event.comm));
+-	bpf_map_update_elem(&values, &tid, &event, BPF_ANY);
++	p = bpf_task_storage_get(&values, bpf_get_current_task_btf(), 0,
++				 BPF_LOCAL_STORAGE_GET_F_CREATE);
++	if (!p)
++		return 0;
++	__builtin_memset(p->e.tcomm, 0, sizeof(p->e.tcomm));
++	get_tcomm(tpid, p->e.tcomm, sizeof(p->e.tcomm));
++	p->e.pid = pid;
++	p->e.tpid = tpid;
++	p->e.sig = sig;
++	p->e.ret = 0;
++	bpf_get_current_comm(p->e.comm, sizeof(p->e.comm));
++	p->valid = 1;
+ 	return 0;
+ }
+ 
+-static int probe_exit(void *ctx, int ret)
++static __always_inline int probe_exit(void *ctx, int ret)
+ {
+-	__u64 pid_tgid = bpf_get_current_pid_tgid();
+-	__u32 tid = (__u32)pid_tgid;
+-	struct event *eventp;
++	struct pending *p;
+ 
+-	eventp = bpf_map_lookup_elem(&values, &tid);
+-	if (!eventp)
++	p = bpf_task_storage_get(&values, bpf_get_current_task_btf(), 0, 0);
++	if (!p || !p->valid)
+ 		return 0;
+-
++	p->valid = 0;
+ 	if (failed_only && ret >= 0)
+-		goto cleanup;
+-
+-	eventp->ret = ret;
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, eventp, sizeof(*eventp));
+-
+-cleanup:
+-	bpf_map_delete_elem(&values, &tid);
++		return 0;
++	p->e.ret = ret;
++	bpf_ringbuf_output(&events, &p->e, sizeof(p->e), 0);
+ 	return 0;
+ }
+ 
+@@ -157,31 +176,30 @@
+ SEC("tracepoint/signal/signal_generate")
+ int sig_trace(struct trace_event_raw_signal_generate *ctx)
+ {
+-	struct event event = {};
+ 	pid_t tpid = ctx->pid;
+ 	int ret = ctx->errno;
+ 	int sig = ctx->sig;
+-	__u64 pid_tgid;
++	struct event *e;
+ 	__u32 pid;
+ 
+ 	if (failed_only && ret == 0)
+ 		return 0;
+-        if (!is_target_signal(sig))
+-          return 0;
+-
+-        pid_tgid = bpf_get_current_pid_tgid();
+-	pid = pid_tgid >> 32;
++	if (!is_target_signal(sig))
++		return 0;
++	pid = bpf_get_current_pid_tgid() >> 32;
+ 	if (filtered_pid && pid != filtered_pid)
+ 		return 0;
+-
+-	get_tcomm(tpid, event.tcomm, sizeof(event.tcomm));
+-
+-	event.pid = pid;
+-	event.tpid = tpid;
+-	event.sig = sig;
+-	event.ret = ret;
+-	bpf_get_current_comm(event.comm, sizeof(event.comm));
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, &event, sizeof(event));
++	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
++	if (!e)
++		return 0;
++	__builtin_memcpy(e->tcomm, ctx->comm, sizeof(e->tcomm));
++	e->pid = pid;
++	e->tpid = tpid;
++	e->sig = sig;
++	e->ret = ret;
++	__builtin_memset(e->comm, 0, sizeof(e->comm));
++	bpf_get_current_comm(e->comm, sizeof(e->comm));
++	bpf_ringbuf_submit(e, 0);
+ 	return 0;
+ }
+ 

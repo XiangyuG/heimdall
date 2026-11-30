@@ -1,0 +1,333 @@
+--- ../biosnoop.bpf.c	2026-11-12 12:24:23.916567817 -0700
++++ biosnoop.bpf.c	2026-11-28 18:26:55.694296651 -0700
+@@ -1,21 +1,33 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020 Wenbo Zhang
++//
++// Aggressively optimized biosnoop. Program names and event layout unchanged.
++//
++//  [S2/T3] infobyreq and start (both keyed by the request pointer, both
++//       deleted at completion) are merged into one map `start` whose value
++//       carries the pid/comm and the stage timestamps plus two validity
++//       flags. Completion: 1 lookup + 1 delete instead of 2 + 2; io_start /
++//       insert / issue update the shared entry in place. (Both maps are
++//       private to the BPF side; userspace never reads them.)
++//  [S5] events: PERF_EVENT_ARRAY -> RINGBUF; the 64-byte event is written in
++//       place (every field written). Userspace must use ring_buffer__new().
++//  [L1] fentry/tp_btf: rq->q->elevator, __sector, __data_len, cmd_flags and
++//       disk major/first_minor are plain loads (kprobe merge_bio is the only
++//       program that still needs a probe read, and it reads nothing).
++//  The original's bpf_get_current_comm(&comm, sizeof(&comm)) (8 bytes:
++//  7 chars + NUL) is preserved so output is byte-identical.
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+ #include <bpf/bpf_tracing.h>
+ #include "core_fixes.bpf.h"
++#include "opt_common.bpf.h"
+ 
+ #define MAX_ENTRIES	10240
+ #define DISK_NAME_LEN	32
+ #define TASK_COMM_LEN	16
+ #define RWBS_LEN	8
+ 
+-#define MINORBITS	20
+-#define MINORMASK	((1U << MINORBITS) - 1)
+-
+-#define MKDEV(ma, mi)	(((ma) << MINORBITS) | (mi))
+-
+ struct event {
+ 	char comm[TASK_COMM_LEN];
+ 	__u64 delta;
+@@ -28,7 +40,6 @@
+ 	__u32 dev;
+ };
+ 
+-
+ const volatile bool filter_cg = false;
+ const volatile bool targ_queued = false;
+ const volatile bool filter_dev = false;
+@@ -44,186 +55,169 @@
+ 	__uint(max_entries, 1);
+ } cgroup_map SEC(".maps");
+ 
+-struct piddata {
+-	char comm[TASK_COMM_LEN];
++struct reqinfo {
++	char comm[TASK_COMM_LEN];	/* piddata */
+ 	u32 pid;
+-};
+-
+-struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, struct request *);
+-	__type(value, struct piddata);
+-} infobyreq SEC(".maps");
+-
+-struct stage {
+-	u64 insert;
++	u32 has_pid;
++	u64 insert;			/* stage */
+ 	u64 issue;
+-	__u32 dev;
++	u32 dev;
++	u32 has_stage;
+ };
+ 
+ struct {
+ 	__uint(type, BPF_MAP_TYPE_HASH);
+ 	__uint(max_entries, MAX_ENTRIES);
+ 	__type(key, struct request *);
+-	__type(value, struct stage);
++	__type(value, struct reqinfo);
+ } start SEC(".maps");
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+-	__uint(key_size, sizeof(u32));
+-	__uint(value_size, sizeof(u32));
++	__uint(type, BPF_MAP_TYPE_RINGBUF);
++	__uint(max_entries, 256 * 1024);
+ } events SEC(".maps");
+ 
+-static __always_inline
+-int trace_pid(struct request *rq)
++static __always_inline void fill_pid(struct reqinfo *ri)
+ {
+-	u64 id = bpf_get_current_pid_tgid();
+-	struct piddata piddata = {};
++	__u64 c = 0;
+ 
+-	piddata.pid = id >> 32;
+-	bpf_get_current_comm(&piddata.comm, sizeof(&piddata.comm));
+-	bpf_map_update_elem(&infobyreq, &rq, &piddata, 0);
+-	return 0;
++	ri->pid = bpf_get_current_pid_tgid() >> 32;
++	bpf_get_current_comm(&c, sizeof(c));	/* sizeof(&comm) in the original */
++	*(__u64 *)ri->comm = c;
++	*(__u64 *)(ri->comm + 8) = 0;
++	ri->has_pid = 1;
+ }
+ 
+-SEC("fentry/blk_account_io_start")
+-int BPF_PROG(blk_account_io_start, struct request *rq)
++static __always_inline int trace_pid(struct request *rq)
+ {
++	struct reqinfo *ri;
++
+ 	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
++	ri = bpf_map_lookup_elem(&start, &rq);
++	if (ri) {
++		fill_pid(ri);
++		return 0;
++	}
++	struct reqinfo init = {};
++
++	fill_pid(&init);
++	bpf_map_update_elem(&start, &rq, &init, 0);
++	return 0;
++}
+ 
++SEC("fentry/blk_account_io_start")
++int BPF_PROG(blk_account_io_start, struct request *rq)
++{
+ 	return trace_pid(rq);
+ }
+ 
+ SEC("tp_btf/block_io_start")
+ int BPF_PROG(block_io_start, struct request *rq)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+ 	return trace_pid(rq);
+ }
+ 
+ SEC("kprobe/blk_account_io_merge_bio")
+ int BPF_KPROBE(blk_account_io_merge_bio, struct request *rq)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+ 	return trace_pid(rq);
+ }
+ 
+-static __always_inline
+-int trace_rq_start(struct request *rq, bool insert)
++static __always_inline int trace_rq_start(struct request *rq, bool insert)
+ {
+-	struct stage *stagep, stage = {};
+ 	u64 ts = bpf_ktime_get_ns();
++	struct reqinfo *ri;
++	u32 dev;
+ 
+-	stagep = bpf_map_lookup_elem(&start, &rq);
+-	if (!stagep) {
+-		struct gendisk *disk = get_disk(rq);
+-
+-		stage.dev = disk ? MKDEV(BPF_CORE_READ(disk, major),
+-				BPF_CORE_READ(disk, first_minor)) : 0;
+-		if (filter_dev && targ_dev != stage.dev)
+-			return 0;
+-		stagep = &stage;
++	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
++		return 0;
++	ri = bpf_map_lookup_elem(&start, &rq);
++	if (ri && ri->has_stage) {
++		if (insert)
++			ri->insert = ts;
++		else
++			ri->issue = ts;
++		return 0;
++	}
++	dev = disk_dev_btf(get_disk_btf(rq));
++	if (filter_dev && targ_dev != dev)
++		return 0;
++	if (ri) {	/* pid info present, first stage event */
++		ri->insert = insert ? ts : 0;
++		ri->issue = insert ? 0 : ts;
++		ri->dev = dev;
++		ri->has_stage = 1;
++		return 0;
+ 	}
+-	if (insert)
+-		stagep->insert = ts;
+-	else
+-		stagep->issue = ts;
+-	if (stagep == &stage)
+-		bpf_map_update_elem(&start, &rq, stagep, 0);
++	struct reqinfo init = {
++		.insert = insert ? ts : 0,
++		.issue = insert ? 0 : ts,
++		.dev = dev,
++		.has_stage = 1,
++	};
++
++	bpf_map_update_elem(&start, &rq, &init, 0);
+ 	return 0;
+ }
+ 
++#define RQ_ARG(ctx) ((struct request *)(LINUX_KERNEL_VERSION >= KERNEL_VERSION(5, 10, 137) ? \
++					(ctx)[0] : (ctx)[1]))
++
+ SEC("tp_btf/block_rq_insert")
+ int BPF_PROG(block_rq_insert)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	/**
+-	 * commit a54895fa (block: remove the request_queue to argument
+-	 * request based tracepoints) changed tracepoint argument list
+-	 * from TP_PROTO(struct request_queue *q, struct request *rq)
+-	 * to TP_PROTO(struct request *rq)
+-	 * see:
+-	 *     https://github.com/torvalds/linux/commit/a54895fa
+-	 */
+-	if (LINUX_KERNEL_VERSION >= KERNEL_VERSION(5, 10, 137))
+-		return trace_rq_start((void *)ctx[0], true);
+-	else
+-		return trace_rq_start((void *)ctx[1], true);
++	return trace_rq_start(RQ_ARG(ctx), true);
+ }
+ 
+ SEC("tp_btf/block_rq_issue")
+ int BPF_PROG(block_rq_issue)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	/**
+-	 * commit a54895fa (block: remove the request_queue to argument
+-	 * request based tracepoints) changed tracepoint argument list
+-	 * from TP_PROTO(struct request_queue *q, struct request *rq)
+-	 * to TP_PROTO(struct request *rq)
+-	 * see:
+-	 *     https://github.com/torvalds/linux/commit/a54895fa
+-	 */
+-	if (LINUX_KERNEL_VERSION >= KERNEL_VERSION(5, 10, 137))
+-		return trace_rq_start((void *)ctx[0], false);
+-	else
+-		return trace_rq_start((void *)ctx[1], false);
++	return trace_rq_start(RQ_ARG(ctx), false);
+ }
+ 
+ SEC("tp_btf/block_rq_complete")
+ int BPF_PROG(block_rq_complete, struct request *rq, int error,
+ 	     unsigned int nr_bytes)
+ {
+-	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+-		return 0;
+-
+-	u64 ts = bpf_ktime_get_ns();
+-	struct piddata *piddatap;
+-	struct event event = {};
+-	struct stage *stagep;
++	struct reqinfo *ri;
++	struct event *e;
++	u64 ts;
+ 	s64 delta;
+ 
+-	stagep = bpf_map_lookup_elem(&start, &rq);
+-	if (!stagep)
++	if (filter_cg && !bpf_current_task_under_cgroup(&cgroup_map, 0))
+ 		return 0;
+-	delta = (s64)(ts - stagep->issue);
++	ts = bpf_ktime_get_ns();
++	ri = bpf_map_lookup_elem(&start, &rq);
++	if (!ri || !ri->has_stage)
++		return 0;	/* original: no stage -> return, infobyreq kept */
++	delta = (s64)(ts - ri->issue);
+ 	if (delta < 0 || delta < min_ns)
+ 		goto cleanup;
+-	piddatap = bpf_map_lookup_elem(&infobyreq, &rq);
+-	if (!piddatap) {
+-		event.comm[0] = '?';
++
++	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
++	if (!e)
++		goto cleanup;
++	if (ri->has_pid) {
++		__builtin_memcpy(e->comm, ri->comm, TASK_COMM_LEN);
++		e->pid = ri->pid;
+ 	} else {
+-		__builtin_memcpy(&event.comm, piddatap->comm,
+-				sizeof(event.comm));
+-		event.pid = piddatap->pid;
++		__builtin_memset(e->comm, 0, TASK_COMM_LEN);
++		e->comm[0] = '?';
++		e->pid = 0;
+ 	}
+-	event.delta = delta;
+-	if (targ_queued && BPF_CORE_READ(rq, q, elevator)) {
+-		if (!stagep->insert)
+-			event.qdelta = -1; /* missed or don't insert entry */
+-		else
+-			event.qdelta = stagep->issue - stagep->insert;
+-	}
+-	event.ts = ts;
+-	event.sector = BPF_CORE_READ(rq, __sector);
+-	event.len = BPF_CORE_READ(rq, __data_len);
+-	event.cmd_flags = BPF_CORE_READ(rq, cmd_flags);
+-	event.dev = stagep->dev;
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, &event,
+-			sizeof(event));
+-
++	e->delta = delta;
++	e->qdelta = 0;
++	if (targ_queued && rq->q->elevator)
++		e->qdelta = ri->insert ? ri->issue - ri->insert : -1;
++	e->ts = ts;
++	e->sector = rq->__sector;
++	e->len = rq->__data_len;
++	e->cmd_flags = rq->cmd_flags;
++	e->dev = ri->dev;
++	bpf_ringbuf_submit(e, 0);
+ cleanup:
+ 	bpf_map_delete_elem(&start, &rq);
+-	bpf_map_delete_elem(&infobyreq, &rq);
+ 	return 0;
+ }
+ 

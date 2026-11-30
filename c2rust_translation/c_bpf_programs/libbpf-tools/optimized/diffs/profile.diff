@@ -1,0 +1,53 @@
+--- ../profile.bpf.c	2026-11-12 12:24:24.036566992 -0700
++++ profile.bpf.c	2026-11-28 18:19:49.357013182 -0700
+@@ -5,11 +5,19 @@
+  * Based on profile from BCC by Brendan Gregg and others.
+  * 28-Dec-2021   Eunseon Lee   Created this.
+  */
++/*
++ * Aggressively optimized profile. Program/map names unchanged.
++ *
++ *  [L6] counts: lookup first; on a miss insert the final value (1) with one
++ *       NOEXIST update instead of insert(0) + lookup + atomic add.
++ *  [L5] the 28-byte key has no padding and every field is written, so it
++ *       is no longer zero-initialised first.
++ *  The two bpf_get_stackid() walks dominate and are kept as-is.
++ */
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_core_read.h>
+ #include <bpf/bpf_tracing.h>
+-#include "maps.bpf.h"
+ 
+ #define TASK_COMM_LEN		16
+ #define MAX_CPU_NR		128
+@@ -64,8 +72,8 @@
+ int do_perf_event(struct bpf_perf_event_data *ctx)
+ {
+ 	u64 *valp;
+-	static const u64 zero;
+-	struct key_t key = {};
++	static const u64 one = 1;
++	struct key_t key;
+ 	u64 id;
+ 	u32 pid;
+ 	u32 tid;
+@@ -104,10 +112,16 @@
+ 		key.user_stack_id = bpf_get_stackid(&ctx->regs, &stackmap,
+ 						    BPF_F_USER_STACK);
+ 
+-	valp = bpf_map_lookup_or_try_init(&counts, &key, &zero);
++	valp = bpf_map_lookup_elem(&counts, &key);
++	if (valp) {
++		__sync_fetch_and_add(valp, 1);
++		return 0;
++	}
++	if (!bpf_map_update_elem(&counts, &key, &one, BPF_NOEXIST))
++		return 0;
++	valp = bpf_map_lookup_elem(&counts, &key);
+ 	if (valp)
+ 		__sync_fetch_and_add(valp, 1);
+-
+ 	return 0;
+ }
+ 

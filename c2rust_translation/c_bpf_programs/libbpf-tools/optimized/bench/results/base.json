@@ -1,0 +1,728 @@
+{
+ "bindsnoop": {
+  "tool": "bindsnoop",
+  "error": "runner failed on /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/bindsnoop.orig.o: libbpf: failed to find BTF for extern 'get_inet_sock_freebind': -2\nfailed to open /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/bindsnoop.orig.o"
+ },
+ "biolatency": {
+  "tool": "biolatency",
+  "programs": {
+   "block_rq_insert_btf": {
+    "orig_cnt": 723,
+    "orig_ns": 1709.7939142461964
+   },
+   "block_rq_issue_btf": {
+    "orig_cnt": 726,
+    "orig_ns": 866.2134986225896
+   },
+   "block_rq_complete_btf": {
+    "orig_cnt": 740,
+    "orig_ns": 1684.414864864865
+   }
+  },
+  "skips": {}
+ },
+ "biopattern": {
+  "tool": "biopattern",
+  "programs": {
+   "handle__block_rq_complete": {
+    "orig_cnt": 479,
+    "orig_ns": 1680.4864300626305
+   }
+  },
+  "skips": {}
+ },
+ "biosnoop": {
+  "tool": "biosnoop",
+  "programs": {
+   "blk_account_io_start": {
+    "orig_cnt": 478,
+    "orig_ns": 1997.4748953974895
+   },
+   "block_rq_insert": {
+    "orig_cnt": 478,
+    "orig_ns": 1834.63179916318
+   },
+   "block_rq_issue": {
+    "orig_cnt": 480,
+    "orig_ns": 640.45
+   },
+   "block_rq_complete": {
+    "orig_cnt": 482,
+    "orig_ns": 3053.091286307054
+   }
+  },
+  "skips": {}
+ },
+ "biostacks": {
+  "tool": "biostacks",
+  "programs": {
+   "blk_account_io_start": {
+    "orig_cnt": 485,
+    "orig_ns": 10733.554639175258
+   },
+   "blk_account_io_done": {
+    "orig_cnt": 490,
+    "orig_ns": 2848.0510204081634
+   }
+  },
+  "skips": {}
+ },
+ "biotop": {
+  "tool": "biotop",
+  "programs": {
+   "blk_mq_start_request": {
+    "orig_cnt": 510,
+    "orig_ns": 1398.978431372549
+   },
+   "blk_account_io_start": {
+    "orig_cnt": 508,
+    "orig_ns": 1936.8582677165355
+   },
+   "blk_account_io_done": {
+    "orig_cnt": 518,
+    "orig_ns": 2862.1833976833977
+   }
+  },
+  "skips": {}
+ },
+ "bitesize": {
+  "tool": "bitesize",
+  "programs": {
+   "block_rq_issue": {
+    "orig_cnt": 557,
+    "orig_ns": 1575.0843806104128
+   }
+  },
+  "skips": {}
+ },
+ "cachestat": {
+  "tool": "cachestat",
+  "programs": {
+   "fentry_mark_page_accessed": {
+    "orig_cnt": 1180122,
+    "orig_ns": 70.19873623235564
+   },
+   "fentry_account_page_dirtied": {
+    "orig_cnt": 1033,
+    "orig_ns": 43.579864472410456
+   },
+   "fentry_mark_buffer_dirty": {
+    "orig_cnt": 1176952,
+    "orig_ns": 100.02150470027665
+   }
+  },
+  "skips": {}
+ },
+ "capable": {
+  "tool": "capable",
+  "programs": {
+   "kprobe__cap_capable_entry": {
+    "orig_cnt": 22,
+    "orig_ns": 1045.590909090909
+   },
+   "kprobe__cap_capable_exit": {
+    "orig_cnt": 17,
+    "orig_ns": 1208.0
+   }
+  },
+  "skips": {}
+ },
+ "cpudist": {
+  "tool": "cpudist",
+  "programs": {
+   "sched_switch_btf": {
+    "orig_cnt": 5616,
+    "orig_ns": 984.6992521367522
+   }
+  },
+  "skips": {}
+ },
+ "cpufreq": {
+  "tool": "cpufreq",
+  "programs": {
+   "do_sample": {
+    "orig_cnt": 32027,
+    "orig_ns": 77.93015268367316
+   }
+  },
+  "skips": {}
+ },
+ "execsnoop": {
+  "tool": "execsnoop",
+  "programs": {
+   "tracepoint__syscalls__sys_enter_execve": {
+    "orig_cnt": 13646,
+    "orig_ns": 3829.2780301919975
+   },
+   "tracepoint__syscalls__sys_exit_execve": {
+    "orig_cnt": 13646,
+    "orig_ns": 885.4320680052763
+   }
+  },
+  "skips": {}
+ },
+ "exitsnoop": {
+  "tool": "exitsnoop",
+  "programs": {
+   "sched_process_exit": {
+    "orig_cnt": 12578,
+    "orig_ns": 846.1415169343297
+   }
+  },
+  "skips": {}
+ },
+ "filetop": {
+  "tool": "filetop",
+  "programs": {
+   "vfs_read_entry": {
+    "orig_cnt": 1040226,
+    "orig_ns": 284.65385887297566
+   },
+   "vfs_write_entry": {
+    "orig_cnt": 1027044,
+    "orig_ns": 263.9445856263218
+   }
+  },
+  "skips": {}
+ },
+ "fsdist": {
+  "tool": "fsdist",
+  "programs": {
+   "file_read_fentry": {
+    "orig_cnt": 943153,
+    "orig_ns": 264.3733604197834
+   },
+   "file_read_fexit": {
+    "orig_cnt": 941535,
+    "orig_ns": 237.54117797001706
+   },
+   "file_write_fentry": {
+    "orig_cnt": 940145,
+    "orig_ns": 254.82794888022593
+   },
+   "file_write_fexit": {
+    "orig_cnt": 938806,
+    "orig_ns": 256.42431769716
+   },
+   "file_open_fentry": {
+    "orig_cnt": 4,
+    "orig_ns": 1060.5
+   },
+   "file_open_fexit": {
+    "orig_cnt": 4,
+    "orig_ns": 921.25
+   }
+  },
+  "skips": {}
+ },
+ "fsslower": {
+  "tool": "fsslower",
+  "programs": {
+   "file_read_fentry": {
+    "orig_cnt": 928338,
+    "orig_ns": 263.0932052765264
+   },
+   "file_read_fexit": {
+    "orig_cnt": 926095,
+    "orig_ns": 340.82267477958527
+   },
+   "file_write_fentry": {
+    "orig_cnt": 924062,
+    "orig_ns": 255.00896476643342
+   },
+   "file_write_fexit": {
+    "orig_cnt": 922097,
+    "orig_ns": 368.84993010496726
+   },
+   "file_open_fentry": {
+    "orig_cnt": 4,
+    "orig_ns": 1354.5
+   },
+   "file_open_fexit": {
+    "orig_cnt": 4,
+    "orig_ns": 1786.25
+   }
+  },
+  "skips": {}
+ },
+ "funclatency": {
+  "tool": "funclatency",
+  "programs": {
+   "dummy_fentry": {
+    "orig_cnt": 1058241,
+    "orig_ns": 309.30863763547245
+   },
+   "dummy_fexit": {
+    "orig_cnt": 1056721,
+    "orig_ns": 231.93172370001164
+   }
+  },
+  "skips": {}
+ },
+ "futexctn": {
+  "tool": "futexctn",
+  "programs": {
+   "futex_enter": {
+    "orig_cnt": 15089,
+    "orig_ns": 293.4705414540394
+   },
+   "futex_exit": {
+    "orig_cnt": 15089,
+    "orig_ns": 827.115116972629
+   }
+  },
+  "skips": {}
+ },
+ "hardiqs": {
+  "tool": "hardiqs",
+  "programs": {
+   "irq_handler_entry_btf": {
+    "orig_cnt": 662,
+    "orig_ns": 435.04229607250755
+   },
+   "irq_handler_exit_btf": {
+    "orig_cnt": 662,
+    "orig_ns": 942.8821752265861
+   }
+  },
+  "skips": {}
+ },
+ "klockstat": {
+  "tool": "klockstat",
+  "programs": {
+   "mutex_lock": {
+    "orig_cnt": 587,
+    "orig_ns": 2495.9454855195913
+   },
+   "mutex_lock_exit": {
+    "orig_cnt": 569,
+    "orig_ns": 289.7768014059754
+   },
+   "mutex_trylock_exit": {
+    "orig_cnt": 60,
+    "orig_ns": 4323.283333333334
+   },
+   "mutex_lock_interruptible": {
+    "orig_cnt": 20,
+    "orig_ns": 4100.95
+   },
+   "mutex_lock_interruptible_exit": {
+    "orig_cnt": 20,
+    "orig_ns": 456.55
+   },
+   "mutex_lock_killable": {
+    "orig_cnt": 16,
+    "orig_ns": 2070.375
+   },
+   "mutex_lock_killable_exit": {
+    "orig_cnt": 15,
+    "orig_ns": 304.73333333333335
+   },
+   "mutex_unlock": {
+    "orig_cnt": 591,
+    "orig_ns": 696.3147208121827
+   },
+   "down_read": {
+    "orig_cnt": 306,
+    "orig_ns": 1766.3790849673203
+   },
+   "down_read_exit": {
+    "orig_cnt": 306,
+    "orig_ns": 240.86274509803923
+   },
+   "down_read_trylock_exit": {
+    "orig_cnt": 1274,
+    "orig_ns": 1213.4740973312403
+   },
+   "down_read_killable": {
+    "orig_cnt": 66,
+    "orig_ns": 2697.7272727272725
+   },
+   "down_read_killable_exit": {
+    "orig_cnt": 66,
+    "orig_ns": 367.3484848484849
+   },
+   "up_read": {
+    "orig_cnt": 1643,
+    "orig_ns": 350.74863055386487
+   },
+   "down_write": {
+    "orig_cnt": 785,
+    "orig_ns": 4192.221656050955
+   },
+   "down_write_exit": {
+    "orig_cnt": 785,
+    "orig_ns": 486.0267515923567
+   },
+   "up_write": {
+    "orig_cnt": 776,
+    "orig_ns": 907.3247422680413
+   }
+  },
+  "skips": {}
+ },
+ "llcstat": {
+  "tool": "llcstat",
+  "programs": {
+   "on_cache_miss": {
+    "orig_cnt": 44750,
+    "orig_ns": 214.99642458100558
+   },
+   "on_cache_ref": {
+    "orig_cnt": 197658,
+    "orig_ns": 235.6354764289834
+   }
+  },
+  "skips": {}
+ },
+ "mountsnoop": {
+  "tool": "mountsnoop",
+  "programs": {
+   "mount_entry": {
+    "orig_cnt": 35,
+    "orig_ns": 2157.285714285714
+   },
+   "mount_exit": {
+    "orig_cnt": 35,
+    "orig_ns": 3804.5142857142855
+   },
+   "umount_entry": {
+    "orig_cnt": 41,
+    "orig_ns": 2032.9512195121952
+   },
+   "umount_exit": {
+    "orig_cnt": 41,
+    "orig_ns": 1936.341463414634
+   }
+  },
+  "skips": {}
+ },
+ "offcputime": {
+  "tool": "offcputime",
+  "programs": {
+   "sched_switch": {
+    "orig_cnt": 5813,
+    "orig_ns": 5565.41974883881
+   }
+  },
+  "skips": {}
+ },
+ "profile": {
+  "tool": "profile",
+  "programs": {
+   "do_perf_event": {
+    "orig_cnt": 31968,
+    "orig_ns": 1949.3560748248249
+   }
+  },
+  "skips": {}
+ },
+ "runqlat": {
+  "tool": "runqlat",
+  "programs": {
+   "sched_wakeup": {
+    "orig_cnt": 2861,
+    "orig_ns": 640.3851800069906
+   },
+   "sched_switch": {
+    "orig_cnt": 5849,
+    "orig_ns": 994.0285518892118
+   }
+  },
+  "skips": {}
+ },
+ "runqlen": {
+  "tool": "runqlen",
+  "error": "runner failed on /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/runqlen.orig.o: libbpf: failed to find BTF for extern 'cfs_rq_get_nr_running_or_nr_queued': -2\nfailed to open /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/runqlen.orig.o"
+ },
+ "runqslower": {
+  "tool": "runqslower",
+  "programs": {
+   "sched_wakeup": {
+    "orig_cnt": 2837,
+    "orig_ns": 650.4797321113853
+   },
+   "sched_switch": {
+    "orig_cnt": 5610,
+    "orig_ns": 1120.7980392156862
+   }
+  },
+  "skips": {}
+ },
+ "sigsnoop": {
+  "tool": "sigsnoop",
+  "error": "runner failed on /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/sigsnoop.orig.o: libbpf: extern weak function bpf_task_from_pid is unsupported\nfailed to open /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/sigsnoop.orig.o"
+ },
+ "slabratetop": {
+  "tool": "slabratetop",
+  "programs": {
+   "kmem_cache_alloc": {
+    "orig_cnt": 4743108,
+    "orig_ns": 114.77296890562053
+   }
+  },
+  "skips": {}
+ },
+ "softirqs": {
+  "tool": "softirqs",
+  "error": "runner failed on /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/softirqs.orig.o: 0x0; 0x7fffffff8),s32_max_value=2147483640,u32_max_value=-8) R2=inv(id=0) R3_w=inv1 R6_w=inv(id=0,umax_value=34359738360,var_off=(0x0; 0x7fffffff8),s32_max_value=2147483640,u32_max_value=-8) R7=map_value(id=0,off=0,ks=4,vs=8,imm=0) R8=map_value(id=0,off=4,ks=4,vs=8,imm=0) R10=fp0 fp-8=mmmm????\nR1 unbounded memory access, make sure to bounds check any such access\nprocessed 38 insns (limit 1000000) max_states_per_insn 0 total_states 3 peak_states 3 mark_read 2\n\nlibbpf: -- END LOG --\nlibbpf: failed to load program 'softirq_exit_btf'\nlibbpf: failed to load object '/users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/softirqs.orig.o'\nfailed to load /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/softirqs.orig.o"
+ },
+ "solisten": {
+  "tool": "solisten",
+  "programs": {
+   "inet_listen_fexit": {
+    "orig_cnt": 197,
+    "orig_ns": 1763.4162436548224
+   }
+  },
+  "skips": {}
+ },
+ "statsnoop": {
+  "tool": "statsnoop",
+  "programs": {
+   "handle_statfs_entry": {
+    "orig_cnt": 541147,
+    "orig_ns": 207.88202466242998
+   },
+   "handle_statfs_return": {
+    "orig_cnt": 541130,
+    "orig_ns": 331.12907064845785
+   },
+   "handle_newstat_entry": {
+    "orig_cnt": 1,
+    "orig_ns": 463.0
+   },
+   "handle_newstat_return": {
+    "orig_cnt": 1,
+    "orig_ns": 788.0
+   },
+   "handle_statx_entry": {
+    "orig_cnt": 50,
+    "orig_ns": 601.88
+   },
+   "handle_statx_return": {
+    "orig_cnt": 50,
+    "orig_ns": 783.44
+   },
+   "handle_newfstat_entry": {
+    "orig_cnt": 3,
+    "orig_ns": 487.3333333333333
+   },
+   "handle_newfstat_return": {
+    "orig_cnt": 3,
+    "orig_ns": 567.6666666666666
+   },
+   "handle_newfstatat_entry": {
+    "orig_cnt": 1623131,
+    "orig_ns": 204.97043553477815
+   },
+   "handle_newfstatat_return": {
+    "orig_cnt": 1623094,
+    "orig_ns": 325.88201299493437
+   }
+  },
+  "skips": {}
+ },
+ "syncsnoop": {
+  "tool": "syncsnoop",
+  "programs": {
+   "tracepoint__syscalls__sys_enter_sync": {
+    "orig_cnt": 1,
+    "orig_ns": 1587.0
+   },
+   "tracepoint__syscalls__sys_enter_fsync": {
+    "orig_cnt": 12,
+    "orig_ns": 1526.25
+   },
+   "tracepoint__syscalls__sys_enter_fdatasync": {
+    "orig_cnt": 13,
+    "orig_ns": 1461.3846153846155
+   },
+   "tracepoint__syscalls__sys_enter_msync": {
+    "orig_cnt": 13,
+    "orig_ns": 1205.076923076923
+   },
+   "tracepoint__syscalls__sys_enter_sync_file_range": {
+    "orig_cnt": 13,
+    "orig_ns": 1442.4615384615386
+   },
+   "tracepoint__syscalls__sys_enter_syncfs": {
+    "orig_cnt": 13,
+    "orig_ns": 871.0769230769231
+   }
+  },
+  "skips": {}
+ },
+ "syscount": {
+  "tool": "syscount",
+  "programs": {
+   "sys_enter": {
+    "orig_cnt": 6980883,
+    "orig_ns": 203.86899665844564
+   },
+   "sys_exit": {
+    "orig_cnt": 6980627,
+    "orig_ns": 131.07705769123604
+   }
+  },
+  "skips": {}
+ },
+ "tcpconnect": {
+  "tool": "tcpconnect",
+  "programs": {
+   "tcp_v4_connect": {
+    "orig_cnt": 386,
+    "orig_ns": 2318.5751295336786
+   },
+   "tcp_v4_connect_ret": {
+    "orig_cnt": 378,
+    "orig_ns": 2771.9232804232806
+   },
+   "tcp_v6_connect": {
+    "orig_cnt": 372,
+    "orig_ns": 2222.9973118279568
+   },
+   "tcp_v6_connect_ret": {
+    "orig_cnt": 364,
+    "orig_ns": 2795.2664835164837
+   }
+  },
+  "skips": {}
+ },
+ "tcpconnlat": {
+  "tool": "tcpconnlat",
+  "programs": {
+   "fentry_tcp_v4_connect": {
+    "orig_cnt": 364,
+    "orig_ns": 2336.3324175824177
+   },
+   "fentry_tcp_v6_connect": {
+    "orig_cnt": 364,
+    "orig_ns": 2249.271978021978
+   },
+   "fentry_tcp_rcv_state_process": {
+    "orig_cnt": 3654,
+    "orig_ns": 880.1420361247948
+   },
+   "tcp_destroy_sock": {
+    "orig_cnt": 1456,
+    "orig_ns": 747.3495879120879
+   }
+  },
+  "skips": {}
+ },
+ "tcplife": {
+  "tool": "tcplife",
+  "programs": {
+   "inet_sock_set_state": {
+    "orig_cnt": 7289,
+    "orig_ns": 1945.0518589655646
+   }
+  },
+  "skips": {}
+ },
+ "tcprtt": {
+  "tool": "tcprtt",
+  "programs": {
+   "tcp_rcv": {
+    "orig_cnt": 2147,
+    "orig_ns": 1310.8132277596646
+   }
+  },
+  "skips": {}
+ },
+ "tcpstates": {
+  "tool": "tcpstates",
+  "programs": {
+   "handle_set_state": {
+    "orig_cnt": 7280,
+    "orig_ns": 1854.3446428571428
+   }
+  },
+  "skips": {}
+ },
+ "tcpsynbl": {
+  "tool": "tcpsynbl",
+  "error": "runner failed on /users/xiang95/heimdall/c2rust_translation/c_bpf_programs/libbpf-tools/optimized/bench/build/tcpsynbl.orig.o: libbpf: prog 'tcp_v4_syn_recv': failed to attach: ERROR: strerror_r(-524)=22\nlibbpf: prog 'tcp_v6_syn_recv': failed to attach: ERROR: strerror_r(-524)=22\nnothing attached"
+ },
+ "tcptop": {
+  "tool": "tcptop",
+  "programs": {
+   "tcp_sendmsg": {
+    "orig_cnt": 761,
+    "orig_ns": 3399.9973718791066
+   },
+   "tcp_cleanup_rbuf": {
+    "orig_cnt": 767,
+    "orig_ns": 3725.6988265971318
+   }
+  },
+  "skips": {}
+ },
+ "tcptracer": {
+  "tool": "tcptracer",
+  "programs": {
+   "tcp_v4_connect": {
+    "orig_cnt": 406,
+    "orig_ns": 2567.0714285714284
+   },
+   "tcp_v4_connect_ret": {
+    "orig_cnt": 398,
+    "orig_ns": 2890.610552763819
+   },
+   "tcp_v6_connect": {
+    "orig_cnt": 392,
+    "orig_ns": 2507.377551020408
+   },
+   "tcp_v6_connect_ret": {
+    "orig_cnt": 384,
+    "orig_ns": 2916.1171875
+   },
+   "entry_trace_close": {
+    "orig_cnt": 1512,
+    "orig_ns": 2202.8723544973545
+   },
+   "enter_tcp_set_state": {
+    "orig_cnt": 6696,
+    "orig_ns": 904.6027479091995
+   },
+   "exit_inet_csk_accept": {
+    "orig_cnt": 724,
+    "orig_ns": 3230.502762430939
+   }
+  },
+  "skips": {}
+ },
+ "vfsstat": {
+  "tool": "vfsstat",
+  "programs": {
+   "fentry_vfs_read": {
+    "orig_cnt": 1195665,
+    "orig_ns": 74.63033207461956
+   },
+   "fentry_vfs_write": {
+    "orig_cnt": 1194313,
+    "orig_ns": 69.5171290942994
+   },
+   "fentry_vfs_open": {
+    "orig_cnt": 42,
+    "orig_ns": 171.04761904761904
+   }
+  },
+  "skips": {}
+ },
+ "wakeuptime": {
+  "tool": "wakeuptime",
+  "programs": {
+   "sched_switch": {
+    "orig_cnt": 5943,
+    "orig_ns": 592.2887430590611
+   },
+   "sched_wakeup": {
+    "orig_cnt": 3047,
+    "orig_ns": 3933.964555300295
+   }
+  },
+  "skips": {}
+ }
+}

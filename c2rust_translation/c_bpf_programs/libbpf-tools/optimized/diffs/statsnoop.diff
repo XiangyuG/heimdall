@@ -1,0 +1,259 @@
+--- ../statsnoop.bpf.c	2026-11-12 12:24:24.084566664 -0700
++++ statsnoop.bpf.c	2026-11-28 18:12:21.903874326 -0700
+@@ -1,10 +1,24 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2021 Hengqi Chen
++//
++// Aggressively optimized statsnoop. Program names and event layout unchanged.
++//
++//  [S3] values: HASH(tid) -> TASK_STORAGE; the exit consumes the slot by
++//       clearing `type` (never 0 for a pending entry) instead of a delete.
++//  [S5] events: PERF_EVENT_ARRAY -> RINGBUF, event built in place (the
++//       original zeroes a 304-byte stack event and then copies it into the
++//       perf buffer). Userspace must use ring_buffer__new(). Kernel >= 5.8.
++//  [L5+C4] the 255-byte pathname is not pre-zeroed: it is always
++//       NUL-terminated (bpf_probe_read_user_str writes the terminator and
++//       zero-fills the whole buffer on failure) and userspace prints it as a
++//       C string. Bytes after the NUL are don't-care (they can hold bytes of
++//       an earlier record of this ring buffer, never kernel memory).
++//  [L4] target_pid filter before anything else; trace_failed_only check
++//       before reading the clock/comm.
+ #include "vmlinux.h"
+ #include <bpf/bpf_helpers.h>
+ #include <bpf/bpf_tracing.h>
+ 
+-#define MAX_ENTRIES 10240
+ #define TASK_COMM_LEN	16
+ #define NAME_MAX	255
+ 
+@@ -23,11 +37,6 @@
+ 	enum sys_type type;
+ 	int ret;
+ 	char comm[TASK_COMM_LEN];
+-
+-	/**
+-	 * fd: fstat(2)
+-	 * dirfd: statx(2), fstatat(2)
+-	 */
+ #define INVALID_FD	(-1)
+ 	int fd;
+ 	int dirfd;
+@@ -41,157 +50,86 @@
+ 	int fd;
+ 	int dirfd;
+ 	const char *pathname;
+-	enum sys_type type;
++	enum sys_type type;	/* 0 = no pending syscall */
+ };
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_HASH);
+-	__uint(max_entries, MAX_ENTRIES);
+-	__type(key, __u32);
++	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
++	__uint(map_flags, BPF_F_NO_PREALLOC);
++	__type(key, int);
+ 	__type(value, struct value);
+ } values SEC(".maps");
+ 
+ struct {
+-	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+-	__uint(key_size, sizeof(__u32));
+-	__uint(value_size, sizeof(__u32));
++	__uint(type, BPF_MAP_TYPE_RINGBUF);
++	__uint(max_entries, 256 * 1024);
+ } events SEC(".maps");
+ 
+-static int probe_entry(void *ctx, enum sys_type type, int fd, int dirfd,
+-		       const char *pathname)
++static __always_inline int probe_entry(enum sys_type type, int fd, int dirfd,
++				       const char *pathname)
+ {
+-	__u64 id = bpf_get_current_pid_tgid();
+-	__u32 pid = id >> 32;
+-	__u32 tid = (__u32)id;
+-	struct value value = {};
++	struct value *v;
+ 
+ 	if (!pathname && fd == INVALID_FD && dirfd == INVALID_FD)
+ 		return 0;
+-
+-	if (target_pid && target_pid != pid)
++	if (target_pid && target_pid != (__u32)(bpf_get_current_pid_tgid() >> 32))
+ 		return 0;
+-
+-	value.fd = fd;
+-	value.dirfd = dirfd;
+-	value.pathname = pathname;
+-	value.type = type;
+-
+-	bpf_map_update_elem(&values, &tid, &value, BPF_ANY);
+-	return 0;
+-};
+-
+-static int probe_return(void *ctx, int ret)
+-{
+-	__u64 id = bpf_get_current_pid_tgid();
+-	__u32 pid = id >> 32;
+-	__u32 tid = (__u32)id;
+-	struct event event = {};
+-	struct value *pvalue;
+-
+-	pvalue = bpf_map_lookup_elem(&values, &tid);
+-	if (!pvalue)
+-		return 0;
+-
+-	if (trace_failed_only && ret >= 0) {
+-		bpf_map_delete_elem(&values, &tid);
+-		return 0;
+-	}
+-
+-	event.pid = pid;
+-	event.ts_ns = bpf_ktime_get_ns();
+-	event.ret = ret;
+-	event.type = pvalue->type;
+-	bpf_get_current_comm(&event.comm, sizeof(event.comm));
+-	event.fd = pvalue->fd;
+-	event.dirfd = pvalue->dirfd;
+-	if (pvalue->pathname)
+-		bpf_probe_read_user_str(event.pathname, sizeof(event.pathname),
+-					pvalue->pathname);
+-	else
+-		event.pathname[0] = '\0';
+-
+-	bpf_perf_event_output(ctx, &events, BPF_F_CURRENT_CPU, &event, sizeof(event));
+-	bpf_map_delete_elem(&values, &tid);
++	v = bpf_task_storage_get(&values, bpf_get_current_task_btf(), 0,
++				 BPF_LOCAL_STORAGE_GET_F_CREATE);
++	if (!v)
++		return 0;
++	v->fd = fd;
++	v->dirfd = dirfd;
++	v->pathname = pathname;
++	v->type = type;
+ 	return 0;
+ }
+ 
+-SEC("tracepoint/syscalls/sys_enter_statfs")
+-int handle_statfs_entry(struct syscall_trace_enter *ctx)
++static __always_inline int probe_return(int ret)
+ {
+-	return probe_entry(ctx, SYS_STATFS, INVALID_FD, INVALID_FD,
+-			   (const char *)ctx->args[0]);
+-}
+-
+-SEC("tracepoint/syscalls/sys_exit_statfs")
+-int handle_statfs_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
+-
+-SEC("tracepoint/syscalls/sys_enter_newstat")
+-int handle_newstat_entry(struct syscall_trace_enter *ctx)
+-{
+-	return probe_entry(ctx, SYS_NEWSTAT, INVALID_FD, INVALID_FD,
+-			   (const char *)ctx->args[0]);
+-}
+-
+-SEC("tracepoint/syscalls/sys_exit_newstat")
+-int handle_newstat_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
+-
+-SEC("tracepoint/syscalls/sys_enter_statx")
+-int handle_statx_entry(struct syscall_trace_enter *ctx)
+-{
+-	return probe_entry(ctx, SYS_STATX, INVALID_FD, (int)ctx->args[0],
+-			   (const char *)ctx->args[1]);
+-}
+-
+-SEC("tracepoint/syscalls/sys_exit_statx")
+-int handle_statx_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
+-
+-SEC("tracepoint/syscalls/sys_enter_newfstat")
+-int handle_newfstat_entry(struct syscall_trace_enter *ctx)
+-{
+-	return probe_entry(ctx, SYS_NEWFSTAT, (int)ctx->args[0], INVALID_FD,
+-			   NULL);
+-}
+-
+-SEC("tracepoint/syscalls/sys_exit_newfstat")
+-int handle_newfstat_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
+-
+-
+-SEC("tracepoint/syscalls/sys_enter_newfstatat")
+-int handle_newfstatat_entry(struct syscall_trace_enter *ctx)
+-{
+-	return probe_entry(ctx, SYS_NEWFSTATAT, INVALID_FD, (int)ctx->args[0],
+-			   (const char *)ctx->args[1]);
+-}
++	struct value *v;
++	struct event *e;
++	enum sys_type type;
+ 
+-SEC("tracepoint/syscalls/sys_exit_newfstatat")
+-int handle_newfstatat_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
++	v = bpf_task_storage_get(&values, bpf_get_current_task_btf(), 0, 0);
++	if (!v || !v->type)
++		return 0;
++	type = v->type;
++	v->type = 0;
++	if (trace_failed_only && ret >= 0)
++		return 0;
+ 
+-SEC("tracepoint/syscalls/sys_enter_newlstat")
+-int handle_newlstat_entry(struct syscall_trace_enter *ctx)
+-{
+-	return probe_entry(ctx, SYS_NEWLSTAT, INVALID_FD, INVALID_FD,
+-			   (const char *)ctx->args[0]);
++	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
++	if (!e)
++		return 0;
++	e->pid = bpf_get_current_pid_tgid() >> 32;
++	e->ts_ns = bpf_ktime_get_ns();
++	e->ret = ret;
++	e->type = type;
++	bpf_get_current_comm(&e->comm, sizeof(e->comm));
++	e->fd = v->fd;
++	e->dirfd = v->dirfd;
++	if (v->pathname)
++		bpf_probe_read_user_str(e->pathname, sizeof(e->pathname), v->pathname);
++	else
++		e->pathname[0] = '\0';
++	bpf_ringbuf_submit(e, 0);
++	return 0;
+ }
+ 
+-SEC("tracepoint/syscalls/sys_exit_newlstat")
+-int handle_newlstat_return(struct syscall_trace_exit *ctx)
+-{
+-	return probe_return(ctx, (int)ctx->ret);
+-}
++#define STAT_TP(name, TYPE, FD, DIRFD, PATH)				\
++SEC("tracepoint/syscalls/sys_enter_" #name)				\
++int handle_##name##_entry(struct syscall_trace_enter *ctx)		\
++{ return probe_entry(TYPE, FD, DIRFD, PATH); }				\
++SEC("tracepoint/syscalls/sys_exit_" #name)				\
++int handle_##name##_return(struct syscall_trace_exit *ctx)		\
++{ return probe_return((int)ctx->ret); }
++
++STAT_TP(statfs, SYS_STATFS, INVALID_FD, INVALID_FD, (const char *)ctx->args[0])
++STAT_TP(newstat, SYS_NEWSTAT, INVALID_FD, INVALID_FD, (const char *)ctx->args[0])
++STAT_TP(statx, SYS_STATX, INVALID_FD, (int)ctx->args[0], (const char *)ctx->args[1])
++STAT_TP(newfstat, SYS_NEWFSTAT, (int)ctx->args[0], INVALID_FD, NULL)
++STAT_TP(newfstatat, SYS_NEWFSTATAT, INVALID_FD, (int)ctx->args[0], (const char *)ctx->args[1])
++STAT_TP(newlstat, SYS_NEWLSTAT, INVALID_FD, INVALID_FD, (const char *)ctx->args[0])
+ 
+-char LICENSE[] SEC("license") = "GPL";
+\ No newline at end of file
++char LICENSE[] SEC("license") = "GPL";
