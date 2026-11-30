@@ -1,0 +1,6 @@
+# Generated per machine; rebuild/regenerate locally.
+# build.sh
+*/*.o
+# SMT.sh
+*/*.smt2
+*/*.smt2.*
